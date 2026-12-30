@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import colorsys
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import Any, ClassVar
 
 Scalar = str | int | float | bool | None
 
@@ -415,3 +415,37 @@ class LayerDocument:
         if len(self.layers) != 1:
             raise ValueError("The document does not have exactly one root layer")
         return self.layers[0]
+
+
+@dataclass(frozen=True)
+class PaletteColorRamp(ColorRamp):
+    kind: ClassVar[str] = "palette"
+
+
+@dataclass(frozen=True)
+class TextSymbol(Symbol):
+    font_family: str = ""
+    font_style: str = ""
+    size_pt: float = 10
+    halo_layers: tuple[SymbolLayer, ...] = ()
+    halo_size_pt: float = 0
+
+
+@dataclass(frozen=True)
+class StyleItem:
+    name: str
+    category: str
+    tags: tuple[str, ...]
+    key: str
+    class_name: str
+    item_type: str
+    value: Color | ColorRamp | Symbol | None
+
+
+@dataclass(frozen=True)
+class StyleLibrary:
+    name: str
+    items: tuple[StyleItem, ...]
+    metadata: dict[str, Any]
+    warnings: tuple[str, ...] = ()
+    skipped_items: tuple[str, ...] = ()

@@ -4,12 +4,14 @@ import json
 import re
 from pathlib import Path
 
-from .cfb import MAGIC
+from .cfb import MAGIC, CompoundFile
 from .exceptions import LyrFormatError
 from .geostyler_parser import is_geostyler, parse_geostyler
-from .lyr_parser import parse_lyr
+from .lyr_parser import parse_layer_stream
 from .lyrx_parser import parse_lyrx
 from .models import LayerDocument
+from .mxd_parser import _parse_mxd
+from .pro_container import parse_aprx, parse_mapx
 from .sld_parser import parse_sld
 
 SLD_SIGNATURE = re.compile(
@@ -21,9 +23,17 @@ SLD_SIGNATURE = re.compile(
 
 def read_layer(path: str | Path, *, strict: bool = True) -> LayerDocument:
     """Read a layer document without following its data-source references."""
-    data = Path(path).read_bytes()
+    path = Path(path)
+    if path.suffix.lower() == ".aprx":
+        return parse_aprx(path, strict=strict)
+    if path.suffix.lower() == ".mapx":
+        return parse_mapx(path, strict=strict)
+    data = path.read_bytes()
     if data.startswith(MAGIC) or (data and MAGIC.startswith(data)):
-        return parse_lyr(data)
+        compound = CompoundFile(data)
+        if ("maps",) in compound.streams and ("layer",) not in compound.streams:
+            return _parse_mxd(compound, strict=strict)
+        return parse_layer_stream(compound.read_stream("Layer"))
     stripped = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         # The XML parser validates the BOM, declaration and root element.
@@ -35,6 +45,8 @@ def read_layer(path: str | Path, *, strict: bool = True) -> LayerDocument:
             root = json.loads(data.decode("utf-8-sig"))
         except (ValueError, RecursionError):
             root = None
+        if isinstance(root, dict) and root.get("type") in ("CIMMapDocument", "CIMMap"):
+            return parse_mapx(data, strict=strict)
         is_cim = isinstance(root, dict) and (
             root.get("type") == "CIMLayerDocument" or "layerDefinitions" in root
         )

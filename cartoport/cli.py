@@ -3,22 +3,27 @@
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from . import (
     GroupLayer,
     LyrError,
     UnsupportedLyrFeatureError,
+    parse_stylx,
     read_layer,
     to_geostyler,
     to_geostyler_layers,
     to_json,
+    to_qgis_style_xml,
     to_qml,
     to_qml_layers,
     to_sld,
 )
 
-STYLE_SUFFIXES = frozenset({".lyr", ".lyrx", ".json", ".sld"})
+STYLE_SUFFIXES = frozenset(
+    {".lyr", ".mxd", ".mxt", ".lyrx", ".mapx", ".aprx", ".json", ".sld"}
+)
 
 
 def _grouped(document):
@@ -143,14 +148,18 @@ def main(argv=None):
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument(
-            "path", type=Path, help="Input .lyr, .lyrx, GeoStyler JSON, or SLD"
+            "path",
+            type=Path,
+            help="Input .lyr, .mxd, .mxt, .lyrx, .mapx, .aprx, .stylx, GeoStyler JSON, or SLD",
         )
         command.add_argument(
             "--lenient", action="store_true", help="Allow recoverable style warnings"
         )
         if name == "convert":
             command.add_argument(
-                "--format", choices=("qml", "json", "sld", "geostyler"), required=True
+                "--format",
+                choices=("qml", "qgis-style", "json", "sld", "geostyler"),
+                required=True,
             )
             command.add_argument("-o", "--output", type=Path)
             command.add_argument(
@@ -173,15 +182,36 @@ def main(argv=None):
                 return _batch(args)
             if args.recursive or args.report:
                 parser.error("--recursive and --report require a directory input")
-        document = read_layer(args.path, strict=not args.lenient)
-        if args.command == "validate":
-            print(f"OK ({len(document.layers)} root layers)")
-            return 0
-        output = _export(
-            document,
-            "json" if args.command == "inspect" else args.format,
-            getattr(args, "sld_version", None),
-        )
+        if args.path.suffix.lower() == ".stylx":
+            library = parse_stylx(args.path, strict=not args.lenient)
+            if args.command == "validate":
+                print(f"OK ({len(library.items)} style items)")
+                return 0
+            target_format = "json" if args.command == "inspect" else args.format
+            if target_format == "qgis-style":
+                output = to_qgis_style_xml(library)
+            elif target_format == "json":
+                output = _json(asdict(library))
+            else:
+                raise UnsupportedLyrFeatureError(
+                    f"Style libraries (.stylx) only export to qgis-style or json, not {target_format}",
+                    feature=target_format,
+                )
+        else:
+            if args.command == "convert" and args.format == "qgis-style":
+                raise UnsupportedLyrFeatureError(
+                    "qgis-style export requires a .stylx style library",
+                    feature="qgis-style",
+                )
+            document = read_layer(args.path, strict=not args.lenient)
+            if args.command == "validate":
+                print(f"OK ({len(document.layers)} root layers)")
+                return 0
+            output = _export(
+                document,
+                "json" if args.command == "inspect" else args.format,
+                getattr(args, "sld_version", None),
+            )
         if destination := getattr(args, "output", None):
             _write(destination, output)
         else:

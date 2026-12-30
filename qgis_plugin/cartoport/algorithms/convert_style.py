@@ -63,9 +63,9 @@ class ConvertStyleAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterFile(
                 self.INPUT,
-                "Input style file (.lyr, .lyrx, .geostyler.json, .sld)",
+                "Input style file (.lyr, .mxd, .mxt, .lyrx, .mapx, .aprx, .geostyler.json, .sld)",
                 behavior=FILE_BEHAVIOR.File,
-                fileFilter="Style files (*.lyr *.lyrx *.json *.sld);;All files (*.*)",
+                fileFilter="Style files (*.lyr *.mxd *.mxt *.lyrx *.mapx *.aprx *.json *.sld);;All files (*.*)",
             )
         )
         self.addParameter(

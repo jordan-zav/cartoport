@@ -15,7 +15,7 @@ from scripts.verify_public_release import verify_plugin
 def test_qgis_plugin_zip(tmp_path):
     first = build_plugin(tmp_path / "first")
     second = build_plugin(tmp_path / "second")
-    assert first.name == "cartoport-0.1.0.zip"
+    assert first.name == "cartoport-0.2.0.zip"
     assert first.read_bytes() == second.read_bytes()
     with ZipFile(first) as archive:
         metadata = archive.read("cartoport/metadata.txt").decode("utf-8")

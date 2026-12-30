@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cartoport"
-version = "0.1.0"
-description = "Convert ArcGIS layer, GeoStyler and SLD styles to QGIS, SLD and JSON"
+version = "0.2.0"
+description = "Convert ArcGIS .lyr/.mxd/.lyrx/.stylx, GeoStyler and SLD styles to QGIS, SLD and JSON"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
-keywords = ["gis", "arcgis", "qgis", "geostyler", "sld", "symbology"]
+keywords = ["gis", "arcgis", "qgis", "lyr", "mxd", "lyrx", "stylx", "mapx", "aprx", "geostyler", "sld", "symbology"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

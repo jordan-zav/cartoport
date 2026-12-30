@@ -1,5 +1,12 @@
 # Registro de cambios
 
+## 0.2.0
+
+- Renombrado del paquete, CLI y plugin de QGIS a CartoPort (`cartoport`).
+- Lector binario limpio de documentos ArcMap `.mxd` y `.mxt` (flujo `Maps`, marcos de mapa y mapas insertos anidados) con reutilización de simbología `IPersistStream` hacia QML, GeoStyler, SLD y JSON.
+- Lector de bibliotecas de estilos ArcGIS Pro `.stylx` (SQLite CIM) con exportación a XML nativo de administrador de estilos QGIS (`styles.xml`) mediante `to_qgis_style_xml` y CLI `--format qgis-style`.
+- Lector de mapas y proyectos `.mapx` y `.aprx` (ZIP con JSON CIM embebido) integrado en `read_layer` y CLI.
+
 ## 0.1.0
 
 - GeoStyler conserva la opacidad multiplicativa del motivo y su trazo. Las reglas incondicionales mezcladas con reglas filtradas se rechazan en modo estricto.

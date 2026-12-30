@@ -4,6 +4,7 @@ from . import models
 from .exceptions import LyrError, LyrFormatError, UnsupportedLyrFeatureError
 from .exporters.geostyler import to_geostyler, to_geostyler_layers
 from .exporters.json_export import to_json
+from .exporters.qgis_style import to_qgis_style_xml
 from .exporters.qml import to_qml, to_qml_layers
 from .exporters.sld import to_sld
 from .geostyler_parser import parse_geostyler
@@ -44,13 +45,18 @@ from .models import (
     ScaleRange,
     SimpleRenderer,
     SpatialReferenceInfo,
+    StyleItem,
+    StyleLibrary,
     Symbol,
     SymbolLayer,
     UniqueValueClass,
     UniqueValueRenderer,
 )
+from .mxd_parser import parse_mxd
 from .parser import read_layer
+from .pro_container import parse_aprx, parse_mapx
 from .sld_parser import parse_sld
+from .stylx_parser import parse_stylx
 
 __all__ = [
     "AlgorithmicColorRamp",
@@ -89,20 +95,27 @@ __all__ = [
     "ScaleRange",
     "SimpleRenderer",
     "SpatialReferenceInfo",
+    "StyleItem",
+    "StyleLibrary",
     "Symbol",
     "SymbolLayer",
     "UniqueValueClass",
     "UniqueValueRenderer",
     "UnsupportedLyrFeatureError",
     "models",
+    "parse_aprx",
     "parse_geostyler",
     "parse_lyr",
     "parse_lyrx",
+    "parse_mapx",
+    "parse_mxd",
     "parse_sld",
+    "parse_stylx",
     "read_layer",
     "to_geostyler",
     "to_geostyler_layers",
     "to_json",
+    "to_qgis_style_xml",
     "to_qml",
     "to_qml_layers",
     "to_sld",

@@ -197,6 +197,20 @@ def _symbol(parent, symbol, name, rotation_expression="", rotation_type="Arithme
                 **_outline(layer.outline),
             )
             _rotation(mark, rotation_expression, rotation_type)
+    return node
+
+
+def _ramp(parent, name, start, end, stops, **properties):
+    node = ET.SubElement(parent, "colorramp", name=name, type="gradient")
+    _options(
+        node,
+        color1=_color(start),
+        color2=_color(end),
+        rampType="gradient",
+        stops=":".join(f"{stop.offset};{_color(stop.color)};rgb;ccw" for stop in stops),
+        **properties,
+    )
+    return node
 
 
 def _decorations(node, decorations, name, index):
@@ -279,16 +293,7 @@ def _pattern_fill(node, layer, name):
             angle=layer.angle,
             spread="0",
         )
-        ramp = ET.SubElement(gradient, "colorramp", name="[source]", type="gradient")
-        _options(
-            ramp,
-            color1=_color(start),
-            color2=_color(end),
-            rampType="gradient",
-            stops=":".join(
-                f"{stop.offset};{_color(stop.color)};rgb;ccw" for stop in stops[1:-1]
-            ),
-        )
+        _ramp(gradient, "[source]", start, end, stops[1:-1])
     for outline in line_parts(layer.outline):
         _symbol_layer(
             node,

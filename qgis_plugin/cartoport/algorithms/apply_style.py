@@ -64,9 +64,9 @@ class ApplyStyleToLayerAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterFile(
                 self.STYLE_FILE,
-                "Style file (.lyr, .lyrx, .geostyler.json, .qml, .sld)",
+                "Style file (.lyr, .mxd, .mxt, .lyrx, .mapx, .aprx, .geostyler.json, .qml, .sld)",
                 behavior=FILE_BEHAVIOR.File,
-                fileFilter="Style files (*.lyr *.lyrx *.json *.qml *.sld);;All files (*.*)",
+                fileFilter="Style files (*.lyr *.mxd *.mxt *.lyrx *.mapx *.aprx *.json *.qml *.sld);;All files (*.*)",
             )
         )
         self.addParameter(

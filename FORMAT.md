@@ -20,6 +20,25 @@ Las estructuras internas de plantillas de edición y Maplex se recorren en las v
 
 Las rutas del directorio MS-CFB admiten hasta 64 componentes. En los grupos v9 el formato carece de una longitud por hijo y las búsquedas heurísticas usan el límite del grupo.
 
+## Documentos binarios de ArcMap .mxd y .mxt
+
+parse_mxd acepta bytes o una ruta a un contenedor MS-CFB con flujo Maps. read_layer usa la presencia de Maps y la ausencia de Layer para detectarlo. Los dos tipos de archivo se identifican como mxd en LayerDocument. Cada mapa raiz se devuelve como GroupLayer con su nombre y su referencia espacial. Los mapas insertos se conservan como grupos dentro de su mapa contenedor.
+
+Maps empieza con un contador de mapas raiz de 32 bits. Cada definicion Map v51 contiene el CLSID, el ID de 32 bits, la version de 16 bits, el nombre UTF-16LE con prefijo de longitud, la cabecera espacial HI=(2, 0), el sistema de coordenadas numerado y el contador de capas de 32 bits. Cada capa lleva una etiqueta u16 de valor 2, una longitud u32 y un reservado u32 de valor 0. La longitud cubre solo la carga IPersistStream. Las capas y los mapas comparten la secuencia de IDs, incluidas las referencias a objetos de mapas anteriores. Los archivos .lyr independientes empiezan en ID cero.
+
+El bloque de graficos v6 sigue a las capas. El lector comprueba su cabecera y el marcador de fin de mapa. El caso de un mapa inserto lleva una referencia al mapa contenedor y una cabecera de visualizacion antes de su definicion. Las referencias tras el inserto pueden llevar un bloque de visualizacion predeterminado con diez escalas. El lector conserva los CRS numerados que reaparecen como referencias en capas posteriores. El resto de los graficos, la composicion de pagina y los ajustes de edicion quedan fuera del modelo de estilos.
+
+| Registros observados en Maps | Variantes |
+| --- | --- |
+| Renderizadores vectoriales | Simple v3, valores unicos v5 con indicadores por campo y cortes de clase v8 |
+| Simbolos | Marcador multicapa v3, marcador de caracter v4 y cola por componente en linea multicapa v2 |
+| Raster | Capa v17, origen v4, clasificacion v5, estiramiento v9 y tres canales v9 |
+| Rampas y metadatos | Rampa multiparte v2 con pesos, estadisticas v5, sistema geografico v7 y CRS sin asignar v0/v3 |
+
+El modo estricto produce un error con el nombre del flujo, el desplazamiento y el contexto disponible para objetos o estructuras incompatibles. strict=False permite omitir capas con fallos dentro de un registro delimitado y devuelve los avisos en LayerDocument.warnings. Un fallo que impide delimitar el flujo Maps detiene la lectura en ambos modos.
+
+Las pruebas de ArcMap usan las tres muestras de desarrollo en samples/v02_dev/mxd. La variable LYR_MXD_DEV_SAMPLES permite indicar ese directorio desde un worktree aislado. LYR_QGIS_PYTHON selecciona el lanzador que verifica la carga de los estilos con loadNamedStyle.
+
 ## Documento CIM .lyrx
 
 El lector acepta JSON UTF-8 con BOM opcional. Comprueba el tipo de documento y la versión principal de CIM, resuelve referencias internas y detecta ciclos. Admite capas vectoriales, ráster y grupos. Conserva la fuente, las escalas, la opacidad, la extensión, la referencia espacial y las clases de etiquetas en las estructuras compatibles.
@@ -28,9 +47,19 @@ La simbología admite trazos y rellenos sólidos, marcadores vectoriales rectang
 
 En modo estricto, los tipos CIM desconocidos, las versiones principales ajenas a CIM 3 y las URI de capa duplicadas producen un error. El modo tolerante avisa de las URI duplicadas y conserva la primera definición. Se rechazan números no finitos, incluidos los que llegan como texto en campos numéricos o resultan de sumar los pesos de una rampa. Los errores de lectura pueden incluir stream_name, offset, clsid, version y feature.
 
+## Mapas .mapx y proyectos ZIP .aprx
+
+parse_mapx resuelve las URI de capas del CIMMapDocument en el orden del mapa y aplica las comprobaciones de jerarquía de .lyrx. parse_aprx admite proyectos ZIP con documentos .mapx o JSON CIMMapDocument/CIMMap autocontenidos. Cada mapa se convierte en un grupo. El lector comprueba las rutas de los miembros y limita el número de entradas y el tamaño descomprimido del JSON. Los archivos se leen dentro del ZIP sin extraerlos al disco. La importación de proyectos se limita a mapas con sus definiciones de capa disponibles en el propio JSON.
+
+## Bibliotecas .stylx y estilos QGIS
+
+parse_stylx consulta CLASSES, ITEMS, meta y el recuento de BINARIES en SQLite de solo lectura. Conserva nombre, categoría, etiquetas, clave y clase. Admite colores RGB, HSV, CMYK, gris y Lab, rampas lineales, algorítmicas, multipartes, fijas y HSV aleatorias, y símbolos de punto, línea, polígono y texto. Las cuadrículas, flechas de norte, escalas y ajustes de colocación de etiquetas se registran como omisiones. El modo tolerante también omite elementos malformados o incompatibles.
+
+to_qgis_style_xml convierte colores individuales en rampas constantes y las rampas HSV aleatorias en paletas reproducibles de 16 colores. Exporta los formatos de texto con fuente, tamaño, relleno y halo compatibles. Los nombres repetidos reciben un sufijo numérico por tipo de entidad. Los símbolos con todas las capas deshabilitadas se conservan como entradas transparentes. [Especificación CIM de Esri](https://github.com/Esri/cim-spec) · [API de QgsStyle](https://api.qgis.org/api/classQgsStyle.html)
+
 ## GeoStyler de ida y vuelta
 
-parse_geostyler acepta bytes UTF-8 o una ruta. Puede reconstruir un estilo individual o el conjunto de estilos por ruta que devuelve to_geostyler_layers. La extensión de jerarquía conserva el orden, los grupos vacíos, la visibilidad, la opacidad y las escalas propias. Los estilos individuales del mapa llevan las propiedades acumuladas. La extensión de marcadores tipográficos conserva el estilo de la fuente y los factores de escala. read_layer autodetecta .lyr, .lyrx, GeoStyler JSON y SLD por contenido.
+parse_geostyler acepta bytes UTF-8 o una ruta. Puede reconstruir un estilo individual o el conjunto de estilos por ruta que devuelve to_geostyler_layers. La extensión de jerarquía conserva el orden, los grupos vacíos, la visibilidad, la opacidad y las escalas propias. Los estilos individuales del mapa llevan las propiedades acumuladas. La extensión de marcadores tipográficos conserva el estilo de la fuente y los factores de escala. read_layer autodetecta .lyr, .mxd/.mxt, .lyrx, GeoStyler JSON y SLD por contenido.
 
 Los simbolizadores Fill, Line y Mark generan capas de símbolo. Text se convierte en una clase de etiqueta y Raster conserva selección de bandas, color de NoData y colorización por rampa, intervalos o valores. Los filtros de igualdad, sus conjunciones y disyunciones forman categorías. Una negación representa el símbolo por defecto cuando abarca la unión de las categorías. Las clases graduadas conservan por separado la inclusión de los límites inferior y superior. El lector convierte píxeles CSS a puntos. La opacidad general multiplica el alfa del color y la opacidad específica del relleno o del contorno. El intervalo ráster exportado distingue el mínimo de los cortes de clase.
 

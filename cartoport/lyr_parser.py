@@ -2,11 +2,13 @@
 
 import re
 from dataclasses import replace
+from math import isfinite
 from pathlib import Path
 
 from . import models as m
 from .cfb import CompoundFile
 from .clsid import GUIDS, REGISTRY
+from .exceptions import LyrError
 from .stream import BinaryStreamReader
 
 NULL_GUID = "00000000-0000-0000-0000-000000000000"
@@ -30,6 +32,8 @@ DISPLAY_FIELD = (
     "display_field_simple",
     "display_field_alt",
     "display_field_alt2",
+    "display_field_alt3",
+    "display_field_alt4",
 )
 MARKER_STYLES = ("circle", "square", "cross", "x", "diamond")
 FILL_STYLES = (
@@ -46,8 +50,18 @@ LINE_STYLES = ("solid", "dash", "dot", "dash dot", "dash dot dot", "no")
 
 
 class LayerStream(BinaryStreamReader):
-    def __init__(self, data):
-        super().__init__(data)
+    def __init__(
+        self, data, *, objects=None, start_id=0, stream_name="Layer", strict=True
+    ):
+        super().__init__(data, stream_name)
+        if objects is not None:
+            self.objects = objects
+        self.next_id = start_id
+        self.in_map = stream_name == "Maps"
+        self.context_is_raster = False
+        self.strict = strict
+        self.warnings = []
+        self.skipped_objects = False
         self.layer_depth = 0
         self.layer_count = 0
 
@@ -103,6 +117,22 @@ class LayerStream(BinaryStreamReader):
             if obj_id is not None:
                 self.objects[obj_id] = clsid, value
             return value
+
+    def metadata_object(self, *kinds, end=None):
+        """Locate a numbered object after a known opaque metadata block."""
+        end = self.end if end is None else end
+        candidates = (self.data.find(GUIDS[kind], self.offset, end) for kind in kinds)
+        return min((offset for offset in candidates if offset >= 0), default=-1)
+
+    def resume_objects(self, offset):
+        if offset < self.offset or offset + 20 > self.end:
+            raise self.error("Missing object after metadata", unsupported=True)
+        self.offset = offset
+        object_id = int.from_bytes(self.peek(20)[16:], "little")
+        if object_id not in self.objects:
+            if object_id < self.next_id:
+                raise self.error("Invalid metadata object ID")
+            self.next_id = object_id
 
     def rgb_lab(self, version):
         self.skip(3)
@@ -210,8 +240,17 @@ class LayerStream(BinaryStreamReader):
         if index > 0x10FFFF or 0xD800 <= index <= 0xDFFF:
             raise self.error("Invalid character marker code point")
         angle, size, x, y, sx, sy = (self.f64() for _ in range(6))
+        if version == 4:
+            start = self.offset
+            font_at = self.data.find(GUIDS["font"], start, min(start + 128, self.end))
+            if font_at < 0:
+                raise self.error("Missing character marker font", unsupported=True)
+            self.skip(font_at - start)
         font, bold = self.record("font")
-        self.skip(10)
+        if version == 2:
+            self.skip(10)
+        elif self.peek(16) != GUIDS["character_marker"]:
+            self.skip(6)
         return m.FontMarker(
             chr(index),
             font,
@@ -234,7 +273,12 @@ class LayerStream(BinaryStreamReader):
     def multiline(self, version):
         self.skip(8)
         layers = tuple(self.record(*LINE) for _ in range(self.count(20)))
-        self.skip(8 * len(layers) if version == 1 else 14 if layers else 0)
+        if version == 1:
+            self.skip(8 * len(layers))
+        elif self.in_map:
+            self.skip(14 * len(layers))
+        elif layers:
+            self.skip(14)
         return m.MultiLayer(layers, "line")
 
     def cartographic_line(self, version):
@@ -304,19 +348,53 @@ class LayerStream(BinaryStreamReader):
 
     def legend_class(self, version):
         symbol = self.record(*SYMBOL, "raster_swatch", "raster_ramp", nullable=True)
+        if self.in_map and self.peek(10).startswith(b"\0\0\x02\0\0\0\0\0"):
+            self.skip(8)
+        elif self.in_map and self.peek(10).startswith(b"\x02\0\0\0\0\0"):
+            size = int.from_bytes(self.peek(10)[6:], "little")
+            if size >= 4 and size % 2 == 0 and size <= self.remaining - 10:
+                self.skip(6)
         label = self.text()
         description = self.text()
         self.skip(20 if version == 2 else 16)
         return symbol, label, description
 
     def unique(self, version):
-        fields = tuple(self.text() for _ in range(self.count(4)))
-        self.skip(3)
+        field_count = self.count(4)
+        if self.in_map and version == 5:
+            fields = []
+            for _ in range(field_count):
+                fields.append(self.text())
+                self.skip(3)
+            fields = tuple(fields)
+        else:
+            fields = tuple(self.text() for _ in range(field_count))
+            self.skip(3)
         delimiter = self.text()
         default = self.record(*SYMBOL, nullable=True)
-        groups = tuple(self.record("legend_group") for _ in range(self.count(22)))
+        if (
+            self.in_map
+            and self.peek(26)[10:26] == GUIDS["legend_group"]
+            and self.read(6) != b"\x02" + bytes(5)
+        ):
+            raise self.error(
+                "Unsupported unique renderer group header", unsupported=True
+            )
+        group_count = self.count(22)
+        groups = []
+        for index in range(group_count):
+            if self.in_map:
+                if index and self.peek(18) == b"\0\0" + GUIDS["legend_group"]:
+                    self.skip(2)
+                elif self.peek(22) == b"\x02" + bytes(5) + GUIDS["legend_group"]:
+                    self.skip(6)
+            groups.append(self.record("legend_group"))
         self.skip(18 if version == 5 else 16)
         values = {}
+        if self.in_map and self.peek(10) == b"\0\0\0\0\0\0\x01\0\0\0":
+            self.skip(6)
+        elif self.in_map and self.peek(4) == b"\0\0\x01\0":
+            self.skip(2)
         for _ in range(self.count(16)):
             value = self.text()
             group, index = self.unpack("2I")
@@ -379,11 +457,17 @@ class LayerStream(BinaryStreamReader):
 
     def simple(self, version):
         symbol = self.record(*SYMBOL, nullable=True)
+        if version == 3 and self.peek(22) == b"\x02" + bytes(5) + GUIDS["legend_group"]:
+            self.skip(6)
         _, entries = self.record("legend_group")
-        self.skip(18)
-        label = self.text()
-        self.skip(4)
-        self.text()
+        if version == 3:
+            self.skip(36)
+            label = ""
+        else:
+            self.skip(18)
+            label = self.text()
+            self.skip(4)
+            self.text()
         if symbol is None:
             symbol = next((entry[0] for entry in entries if entry[0] is not None), None)
         if symbol is None:
@@ -401,10 +485,12 @@ class LayerStream(BinaryStreamReader):
         _, entries = self.record("legend_group")
         if len(entries) != count or any(symbol is None for symbol, _, _ in entries):
             raise self.error("Classification breaks do not match legend")
-        self.skip(19)
+        self.skip(21 if version == 8 else 19)
         self.record("numeric_format")
         self.skip(72)
         self.record("legend_group")
+        if version == 8:
+            self.skip(2)
         exclusion = self.text()
         self.skip(2)
         classes = tuple(
@@ -495,7 +581,15 @@ class LayerStream(BinaryStreamReader):
     def raster_dataset(self, version):
         dataset, connection, kind = self.text(), self.text(), self.text()
         self.skip(6)
+        if version == 4 and self.peek(18).endswith(GUIDS["workspace"]):
+            self.skip(2)
         workspace = self.record("workspace")
+        if version == 4:
+            if self.u16() != 0xFFFF:
+                raise self.error(
+                    "Unsupported raster dataset path marker", unsupported=True
+                )
+            self.text()
         original = re.search(r"Workspace\s*=\s*([^;]+)", connection)
         return m.DataSourceInfo(
             kind, original[1].strip() if original else workspace, dataset, connection
@@ -513,10 +607,16 @@ class LayerStream(BinaryStreamReader):
         if version == 34:
             self.skip(104)
             if renderer_version != 3:
-                ramp = self.record("random_ramp", nullable=True)
+                ramp = self.feature_color_ramp(renderer_version)
                 if ramp is not None and isinstance(renderer, m.UniqueValueRenderer):
                     renderer = replace(renderer, random_ramp_name=ramp)
-                self.skip(4)
+            if (
+                self.in_map
+                and renderer_version == 8
+                and self.peek(12) == bytes(12)
+                and self.peek(28)[12:] in tuple(GUIDS[key] for key in DISPLAY_FIELD)
+            ):
+                self.skip(12)
         clsid = self.guid()
         spec = REGISTRY.get(clsid)
         if clsid != NULL_GUID and (spec is None or spec.name not in DISPLAY_FIELD):
@@ -557,6 +657,9 @@ class LayerStream(BinaryStreamReader):
             self.skip(18)
             editor_opacity = self.record("editor_state")
             opacity = 1.0 if editor_opacity is None else editor_opacity
+            if self.in_map and self.peek(36)[20:] == GUIDS["template_categories"]:
+                self.skip(20)
+                opacity = self.template_selection()
         else:
             self.expect_guid("annotation")
         selection = self.record(*SYMBOL)
@@ -574,6 +677,8 @@ class LayerStream(BinaryStreamReader):
                     raise self.error("Invalid extended label identifier")
             self.text()
             self.display_footer(extended=True)
+        elif self.in_map and version == 34:
+            html_description = self.map_feature_footer(precision_reference)
         elif precision_reference:
             if version != 22:
                 raise self.error(
@@ -600,6 +705,56 @@ class LayerStream(BinaryStreamReader):
             description=description,
             html_description=html_description,
         )
+
+    def feature_color_ramp(self, renderer_version):
+        if self.in_map:
+            kind = self.peek(16)
+            if kind in tuple(GUIDS[key] for key in DISPLAY_FIELD):
+                return None
+            if kind == GUIDS["multipart"]:
+                self.record("multipart")
+                self.skip(2)
+                return None
+            if kind != bytes(16):
+                # The Map v34 renderer may include two additional numbers
+                # before the optional ramp or its null CLSID.
+                if self.peek(30)[14:] in (bytes(16), GUIDS["random_ramp"]):
+                    self.skip(14)
+                elif self.peek(32)[16:] == GUIDS["random_ramp"]:
+                    self.skip(16)
+        ramp = self.record("random_ramp", nullable=True)
+        self.skip(18 if self.in_map and renderer_version == 8 else 4)
+        return ramp
+
+    def map_feature_footer(self, precision_reference):
+        if not precision_reference:
+            if self.u8() != 1:
+                raise self.error("Invalid trailing label marker")
+            self.expect_guid("label_engine")
+            if self.u32() != 0:
+                raise self.error("Invalid trailing label identifier")
+        description = self.text()
+        extension_start = self.end - 48
+        if extension_start >= self.offset + 4 and self.data.startswith(
+            b"\x08\0\0\0" + GUIDS["extension"], extension_start - 4, self.end
+        ):
+            self.resume_objects(extension_start)
+            self.record("extension")
+        elif self.remaining == 224:
+            self.skip(224)
+        elif self.peek(80)[64:] == GUIDS["display_expression"]:
+            self.skip(64)
+            self.record("display_expression")
+            self.skip(2)
+            self.record("popup_properties", nullable=True)
+            if self.remaining < 22 or self.data[
+                self.end - 22 : self.end
+            ] != b"\x08" + bytes(21):
+                raise self.error("Unsupported map popup footer", unsupported=True)
+            self.skip(self.remaining)
+        else:
+            raise self.error("Unsupported map feature footer", unsupported=True)
+        return description
 
     def feature_footer(self, version, renderer_version):
         if self.u8() != 1:
@@ -702,6 +857,9 @@ class LayerStream(BinaryStreamReader):
                     self.skip(size)
                     break
         opacity = self.record("editor_state")
+        if self.in_map and self.peek(36)[20:] == GUIDS["template_categories"]:
+            self.skip(20)
+            return self.template_selection()
         if self.peek(16) == GUIDS["template_categories"]:
             return self.template_selection()
         elif self.peek(16) == GUIDS["server_extension"]:
@@ -739,7 +897,18 @@ class LayerStream(BinaryStreamReader):
         crs_at = self.data.find(GUIDS["projected_crs"], self.offset, self.end)
         if crs_at < 0:
             raise self.error("Missing template coordinate system")
-        symbol_at = self.data.rfind(GUIDS["fill"], self.offset, crs_at)
+        if self.in_map:
+            # The selection is the last numbered symbol before the CRS.
+            symbol_at = max(
+                self.data.rfind(GUIDS[kind], self.offset, crs_at)
+                for kind in ("fill", "line", "simple_marker")
+            )
+            # A fill's outline is a SimpleLine, so prefer the enclosing fill.
+            fill_at = self.data.rfind(GUIDS["fill"], self.offset, symbol_at)
+            if fill_at >= 0 and symbol_at == fill_at + 22:
+                symbol_at = fill_at
+        else:
+            symbol_at = self.data.rfind(GUIDS["fill"], self.offset, crs_at)
         if symbol_at < self.offset + 8 or symbol_at + 20 > crs_at:
             raise self.error("Missing template selection")
         selection_id = int.from_bytes(
@@ -768,22 +937,16 @@ class LayerStream(BinaryStreamReader):
             if version == 9:
                 children.append(self.layer_record())
             else:
-                size = self.unpack("Q")[0]
-                if size > self.remaining:
-                    raise self.error("Group child exceeds its parent record")
-                end = self.offset + size
-                outer = self.end
-                self.end = end
-                try:
-                    children.append(self.layer_record())
-                    if self.remaining:
-                        raise self.error(
-                            "Unrecognized group child tail", unsupported=True
-                        )
-                finally:
-                    self.end = outer
+                child = self.framed_layer(self.unpack("Q")[0])
+                if child is not None:
+                    children.append(child)
         self.skip(18)
-        opacity = self.opacity(allow_unset=True)
+        if self.in_map and self.peek(8) == b"\0\0\0\0\0\0\x69\x40":
+            # The v12 map group uses 200 for inherited opacity.
+            self.skip(8)
+            opacity = 1.0
+        else:
+            opacity = self.opacity(allow_unset=True)
         if version == 9:
             self.skip(4)
         else:
@@ -791,6 +954,12 @@ class LayerStream(BinaryStreamReader):
                 self.layer_extension()
         self.text()
         self.skip(20 if version == 9 else 42)
+        if self.in_map and version == 12 and self.remaining == 18:
+            obj_id, extension_version, tag = self.unpack("IHH")
+            if obj_id != self.next_id or extension_version != 1 or tag != 128:
+                raise self.error("Unsupported map group footer", unsupported=True)
+            self.next_id += 1
+            self.skip(10)
         return m.GroupLayer(
             name,
             visible,
@@ -798,6 +967,36 @@ class LayerStream(BinaryStreamReader):
             m.ScaleRange(min_scale, max_scale),
             layers=tuple(children),
         )
+
+    def framed_layer(self, size):
+        """Read a layer within an explicit size and share its numbered objects."""
+        if not 20 <= size <= self.remaining:
+            raise self.error("Layer size exceeds its enclosing record or header")
+        outer_end, start = self.end, self.offset
+        self.end = start + size
+        first_id = self.next_id
+        object_id = int.from_bytes(self.peek(20)[16:20], "little")
+        if self.skipped_objects and object_id >= self.next_id:
+            self.next_id = object_id
+            self.skipped_objects = False
+        try:
+            layer = self.layer_record()
+            if self.remaining:
+                raise self.error("Unrecognized framed layer tail", unsupported=True)
+            return layer
+        except LyrError as exc:
+            if self.strict:
+                raise
+            # Publish only objects from fully decoded layer records.
+            while self.objects and next(reversed(self.objects)) >= first_id:
+                self.objects.popitem()
+            self.next_id = first_id
+            self.skipped_objects = True
+            self.warnings.append(str(exc))
+            self.offset = self.end
+            return None
+        finally:
+            self.end = outer_end
 
     def opacity(self, *, allow_unset=False):
         percent = self.f64()
@@ -833,7 +1032,11 @@ class LayerStream(BinaryStreamReader):
             self.record("maplex_placement")
             self.record("label_properties")
         else:
+            if self.in_map and self.peek(16) == GUIDS["maplex_settings"]:
+                self.record("maplex_settings", embedded=True)
             self.record("overposter")
+            if self.in_map and self.peek(16) == GUIDS["placement"]:
+                self.record("placement")
         return m.LabelConfig(
             name, expression, enabled, font, size, color, bold, sql_query
         )
@@ -871,7 +1074,7 @@ class LayerStream(BinaryStreamReader):
         self.skip(12)
         self.record("fill", nullable=True)
         font, bold = self.record("font")
-        self.skip(18 if version == 3 else 20)
+        self.skip(18 if version == 3 else 2 if self.in_map else 20)
         return color, font, size, bold
 
     def balloon_callout(self, version):
@@ -905,12 +1108,20 @@ class LayerStream(BinaryStreamReader):
 
     def projected_crs(self, version):
         self.skip(36)
-        return self.record("coordinate_system")
+        return self.record("coordinate_system", "geographic_crs", "unknown_crs")
 
     def coordinate_system(self, version):
         reference = m.SpatialReferenceInfo(wkt=self.wkt())
         self.skip({2: 17, 3: 73, 6: 99}[version])
         return reference
+
+    def geographic_crs(self, version):
+        reference = m.SpatialReferenceInfo(wkt=self.wkt())
+        self.skip(115)
+        return reference
+
+    def unknown_crs(self, version):
+        return None
 
     def precision(self, version):
         return version
@@ -929,16 +1140,22 @@ class LayerStream(BinaryStreamReader):
 
     def raster_layer(self, version):
         name = self.text()
-        self.skip(18)
+        if version == 17:
+            self.text()
+            self.skip(10)
+        else:
+            self.skip(18)
         visible = True
         datasource = self.record("raster_dataset")
-        renderer = self.record("classify", "stretch")
+        renderer = self.record("classify", "stretch", "raster_rgb")
         # The v11 footer starts with the inline no-data property. Its
         # position is relative to this layer, even in an unframed v9 group.
         self.offset = self.inline_property(
             b"\x06\0\0\0\xff\xff\xff\xff", COLOR, "raster no-data footer"
         )
-        self.record(*COLOR, embedded=True)
+        nodata = self.record(*COLOR, embedded=True)
+        if version == 17:
+            return self.map_raster_footer(name, datasource, renderer, nodata)
         self.skip(70)
         self.f64()
         extent = tuple(self.f64() for _ in range(4))
@@ -948,6 +1165,75 @@ class LayerStream(BinaryStreamReader):
         return m.RasterLayer(
             name, visible, datasource=datasource, renderer=renderer, extent=extent
         )
+
+    def map_raster_footer(self, name, datasource, renderer, nodata):
+        # The tagged no-data color precedes display properties, optional
+        # histogram data, and the layer coordinate system.
+        crs = None
+        crs_at = self.metadata_object("projected_crs")
+        if crs_at >= 0:
+            # The full coordinate system can precede the extent object which
+            # uses its numbered reference.
+            for _ in range(3):
+                coordinate_at = self.metadata_object(
+                    "coordinate_system", "geographic_crs", "unknown_crs", end=crs_at
+                )
+                if coordinate_at < 0:
+                    break
+                object_id = int.from_bytes(
+                    self.data[coordinate_at + 16 : coordinate_at + 20], "little"
+                )
+                if object_id < self.next_id and object_id not in self.objects:
+                    self.offset = coordinate_at + 20
+                    continue
+                self.resume_objects(coordinate_at)
+                self.record("coordinate_system", "geographic_crs", "unknown_crs")
+            self.resume_objects(crs_at)
+            crs = self.record("projected_crs")
+            if self.peek(120)[104:] == GUIDS["statistics"]:
+                self.skip(104)
+                self.record("statistics")
+                while (
+                    self.peek(16) == GUIDS["statistics"]
+                    or self.peek(32)[16:] == GUIDS["statistics"]
+                ):
+                    if self.peek(16) != GUIDS["statistics"]:
+                        self.skip(16)
+                    self.record("statistics")
+                if self.remaining not in (0, 16, 20, 36):
+                    raise self.error(
+                        "Unsupported raster statistics tail", unsupported=True
+                    )
+            elif self.remaining not in (120, 152, 164):
+                raise self.error("Unsupported raster display footer", unsupported=True)
+        elif self.peek(8) != b"\x07\0\0\0\x18\0\0\0" or self.remaining not in (
+            367,
+            451,
+        ):
+            raise self.error(
+                "Missing raster coordinate-system footer", unsupported=True
+            )
+        self.skip(self.remaining)
+        if crs_at < 0:
+            # The display-only variant can use IDs for embedded renderer
+            # settings without exposing a numbered coordinate system.
+            self.skipped_objects = True
+        return m.RasterLayer(
+            name,
+            datasource=datasource,
+            renderer=replace(renderer, nodata_color=nodata),
+            spatial_reference=crs,
+        )
+
+    def raster_rgb(self, version):
+        if self.read(8) != b"\xff\0\xff" + bytes(5):
+            raise self.error("Unsupported RGB renderer header", unsupported=True)
+        bands = []
+        for channel in (1, 2, 3):
+            if self.unpack("II") != (channel, 4):
+                raise self.error("Unsupported RGB channel property", unsupported=True)
+            bands.append(self.u32() + 1)
+        return m.RasterRgbRenderer(*bands)
 
     def raster_swatch(self, version):
         color = self.record(*COLOR)
@@ -967,15 +1253,28 @@ class LayerStream(BinaryStreamReader):
         if self.u32() != 1:
             raise self.error("Unsupported raster legend group count", unsupported=True)
         heading, entries = self.record("legend_group")
-        self.skip(16)
+        if version == 5:
+            expected = len(entries) + 1
+            for padding in (18, 16, 20):
+                if (
+                    int.from_bytes(self.peek(padding + 4)[padding:], "little")
+                    == expected
+                ):
+                    self.skip(padding)
+                    break
+        else:
+            self.skip(16)
         breaks = tuple(self.f64() for _ in range(self.count(8)))
         if len(breaks) != len(entries) + 1 or sorted(breaks) != list(breaks):
             raise self.error("Invalid raster classification breaks")
         self.skip(2)
         self.context_is_raster = True
-        self.record("numeric_format")
-        nodata, _, _ = self.record("legend_class")
-        self.record("histogram")
+        try:
+            self.record("numeric_format")
+            nodata, _, _ = self.record("legend_class")
+            self.record("histogram")
+        finally:
+            self.context_is_raster = False
         return m.RasterClassifyRenderer(
             breaks[0],
             tuple(
@@ -1008,14 +1307,28 @@ class LayerStream(BinaryStreamReader):
             name,
         )
 
-    def multipart(self, version):
+    def multipart(self, version, *, bounded_weights=False):
         name = self.ramp_text()
         parts = tuple(self.record("algorithmic") for _ in range(self.count(22)))
         if not parts:
             raise self.error("Empty multipart ramp")
-        stops = [m.ColorStop(0, parts[0].stops[0].color)]
-        for index, part in enumerate(parts, 1):
-            stops.append(m.ColorStop(index / len(parts), part.stops[-1].color))
+        weights = [1.0] * len(parts)
+        if version == 2:
+            weights = [self.f64() for _ in parts]
+            if not bounded_weights:
+                self.skip(2 * len(parts) - 2)
+        total = sum(weights)
+        if min(weights) <= 0 or not isfinite(total):
+            raise self.error("Invalid multipart ramp weights")
+        offset = 0.0
+        stops = [m.ColorStop(offset, parts[0].stops[0].color)]
+        for index, (part, weight) in enumerate(zip(parts, weights), start=1):
+            offset += weight / total
+            stops.append(
+                m.ColorStop(
+                    1.0 if index == len(parts) else offset, part.stops[-1].color
+                )
+            )
         return m.MultiPartColorRamp(tuple(stops), name, parts)
 
     def raster_ramp(self, version):
@@ -1044,6 +1357,8 @@ class LayerStream(BinaryStreamReader):
         self.offset = self.inline_property(
             b"\x07\0\0\0\xff\xff\xff\xff", ("multipart", "algorithmic"), "stretch ramp"
         )
+        if version == 9:
+            return self.map_stretch()
         ramp = self.record("multipart", "algorithmic", embedded=True)
         if self.unpack("2I") != (8, 0xFFFFFFFF):
             raise self.error("Missing stretch no-data property")
@@ -1061,22 +1376,83 @@ class LayerStream(BinaryStreamReader):
         self.record("statistics", embedded=True)
         return m.RasterStretchRenderer(minimum, maximum, ramp, nodata_color=nodata)
 
+    def map_stretch(self):
+        color_at = self.inline_property(
+            b"\x08\0\0\0" + b"\xff" * 4, COLOR, "stretch no-data"
+        )
+        ramp_end = color_at - 8
+        outer = self.end
+        self.end = ramp_end
+        try:
+            if self.peek(16) == GUIDS["multipart"]:
+                ramp = self.record("multipart", embedded=True, bounded_weights=True)
+            else:
+                ramp = self.record("algorithmic", embedded=True)
+            if self.remaining:
+                raise self.error("Unexpected stretch ramp tail", unsupported=True)
+        finally:
+            self.end = outer
+        self.offset = color_at
+        nodata = self.record(*COLOR, embedded=True)
+        self.offset = self.inline_property(
+            b"\x11\0\0\0" + b"\xff" * 4, ("statistics",), "stretch statistics"
+        )
+        self.expect_guid("statistics")
+        if self.u32() != 5:
+            raise self.error("Unsupported stretch statistics version", unsupported=True)
+        minimum, maximum = self.f64(), self.f64()
+        if minimum >= maximum:
+            raise self.error("Invalid raster stretch range")
+        return m.RasterStretchRenderer(minimum, maximum, ramp, nodata_color=nodata)
+
     def statistics(self, version):
+        if version == 5:
+            self.skip(50)
+            self.skip(self.count(8) * 8)
+            self.skip(28)
+            return
         self.skip(4)
         for _ in range(6):
             self.f64()
 
 
-def parse_layer_stream(data: bytes) -> m.LayerDocument:
-    reader = LayerStream(data)
+def parse_layer_stream(
+    data: bytes, *, objects=None, start_id: int = 0
+) -> m.LayerDocument:
+    """Read a layer payload, optionally continuing a numbered object table.
+
+    Pass the shared table and the next ID for a stream containing definitions
+    from another layer payload. With the default arguments the first object
+    must be ID zero.
+    """
+    reader = LayerStream(data, objects=objects, start_id=start_id)
+    layer, version = _read_layer_payload(reader)
+    return m.LayerDocument((layer,), "lyr", version)
+
+
+def _read_layer_payload(reader: LayerStream):
+    object_id = int.from_bytes(reader.peek(20)[16:20], "little")
+    is_reference = object_id in reader.objects
+    start = reader.offset
     try:
         layer = reader.layer_record()
     except RecursionError as exc:
         raise reader.error("Layer object nesting exceeds the supported depth") from exc
     if reader.remaining:
         raise reader.error("Unrecognized root layer tail", unsupported=True)
+    _check_hierarchy(reader, (layer,))
+    spec = REGISTRY[reader.objects[object_id][0]]
+    version = (
+        None
+        if is_reference
+        else int.from_bytes(reader.data[start + 20 : start + 20 + spec.width], "little")
+    )
+    return layer, version
+
+
+def _check_hierarchy(reader, layers):
     # References may reuse a subtree without reading its children again.
-    pending = [(iter((layer,)), 1)]
+    pending = [(iter(layers), 1)]
     count = 0
     while pending:
         siblings, depth = pending[-1]
@@ -1089,9 +1465,6 @@ def parse_layer_stream(data: bytes) -> m.LayerDocument:
             raise reader.error("Layer hierarchy exceeds the supported size or depth")
         if isinstance(child, m.GroupLayer) and child.layers:
             pending.append((iter(child.layers), depth + 1))
-    spec = REGISTRY[reader.objects[0][0]]
-    version = int.from_bytes(data[20 : 20 + spec.width], "little")
-    return m.LayerDocument((layer,), "lyr", version)
 
 
 def parse_lyr(source: bytes | str | Path) -> m.LayerDocument:

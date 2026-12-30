@@ -1,0 +1,8 @@
+include README.md LICENSE CHANGELOG.md CONTRIBUTING.md FORMAT.md REPORT.md
+include docs/*.json
+include scripts/*.py
+recursive-include qgis_plugin/cartoport *
+include tests/*.py
+global-exclude *.py[cod]
+prune samples
+prune dist

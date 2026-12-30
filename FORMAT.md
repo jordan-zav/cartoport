@@ -1,0 +1,62 @@
+# Formato y compatibilidad
+
+## Contenedor binario .lyr
+
+El lector reconoce MS-CFB v3 y v4, con sectores de 512 y 4096 bytes. Comprueba los índices, los ciclos, los tamaños y la asignación exclusiva de sectores en FAT, DIFAT, MiniFAT, directorio, miniflujo raíz y flujos de datos. Los objetos numerados incluyen un CLSID COM de 16 bytes, un identificador de 32 bits y una versión de 16 o 32 bits según la clase. Las referencias reutilizan el CLSID y el identificador. Los objetos incrustados prescinden del identificador. Las cadenas habituales usan longitud en bytes y UTF-16LE. Los nombres de rampa usan longitud en caracteres en los registros que así lo especifican.
+
+| Componente | Cobertura |
+| --- | --- |
+| Capas vectoriales | FeatureLayer v17, v22, v23, v25 y v34 con las variantes verificadas de shapefile y geodatabase de archivos. La cola v22 conserva el texto HTML de la descripción y contiene 24 bytes adicionales. |
+| Grupos | GroupLayer v9 con hijos consecutivos y v12 con longitud de 64 bits por hijo. La cola v9 tiene 18 bytes antes de la opacidad. El valor −1 representa opacidad sin asignar. |
+| Renderizadores | SimpleRenderer v2, ClassBreaksRenderer v5 y UniqueValueRenderer v2, v3 y v5. Se leen los campos de rotación y expresión, los nombres y las rutas de estilo y el registro opcional RandomColorRamp v1. |
+| Marcadores | Círculo, cuadrado, cruz, aspa y rombo. Símbolos multicapa, de carácter y de flecha. |
+| Líneas | Simples, multicapa, cartográficas, con marcadores y con trazos transversales. MarkerLine v2 termina con 33 bytes. Los elementos de decoración admiten marcadores de distintos tipos y una secuencia de posiciones. |
+| Rellenos | Simples, multicapa, tramados por líneas, con marcadores y con degradado. Las colas v1 de MultiLine y MultiFill ocupan 8 bytes por capa de símbolo. |
+| Ráster | RasterLayer v11 con RasterDatasetName v2. Clasificación y estiramiento v4, rampas algorítmicas y de varias partes. |
+| Metadatos | FieldInfo v1 a v4, sistemas de coordenadas v2, v3 y v6, consultas de definición y etiquetas, descripciones HTML y registros de relaciones MemoryRelationshipClass y TableName v1. El bloque PropertySet v0 carece de cuerpo dentro de TableName. |
+| Colores | Lab D65 y CMYK, con conversión a sRGB y conservación de transparencia. |
+
+Las estructuras internas de plantillas de edición y Maplex se recorren en las variantes delimitadas verificadas. Un CLSID o una versión binaria desconocidos producen un error explícito en los puntos donde se interpretan los objetos. El lector conserva referencias a las fuentes de datos sin abrirlas. En .lyr y .lyrx la jerarquía admite hasta 64 niveles y 10 000 capas, incluidas las apariciones repetidas. Los hijos v12 limitan las lecturas a su propio registro sin copiar el prefijo del búfer.
+
+Las rutas del directorio MS-CFB admiten hasta 64 componentes. En los grupos v9 el formato carece de una longitud por hijo y las búsquedas heurísticas usan el límite del grupo.
+
+## Documento CIM .lyrx
+
+El lector acepta JSON UTF-8 con BOM opcional. Comprueba el tipo de documento y la versión principal de CIM, resuelve referencias internas y detecta ciclos. Admite capas vectoriales, ráster y grupos. Conserva la fuente, las escalas, la opacidad, la extensión, la referencia espacial y las clases de etiquetas en las estructuras compatibles.
+
+La simbología admite trazos y rellenos sólidos, marcadores vectoriales rectangulares o circulares y marcadores de carácter con su fuente y anclaje absoluto. CIMGeometricEffectDashes aporta una secuencia de guiones y espacios en puntos, conservando los segmentos positivos. CIMMarkerPlacementAlongLineSameSize aporta el intervalo, el desplazamiento longitudinal y transversal y el indicador de rotación respecto a la línea. El lector invierte las capas de símbolo de polígono y línea para dibujarlas de abajo hacia arriba en QGIS.
+
+En modo estricto, los tipos CIM desconocidos, las versiones principales ajenas a CIM 3 y las URI de capa duplicadas producen un error. El modo tolerante avisa de las URI duplicadas y conserva la primera definición. Se rechazan números no finitos, incluidos los que llegan como texto en campos numéricos o resultan de sumar los pesos de una rampa. Los errores de lectura pueden incluir stream_name, offset, clsid, version y feature.
+
+## GeoStyler de ida y vuelta
+
+parse_geostyler acepta bytes UTF-8 o una ruta. Puede reconstruir un estilo individual o el conjunto de estilos por ruta que devuelve to_geostyler_layers. La extensión de jerarquía conserva el orden, los grupos vacíos, la visibilidad, la opacidad y las escalas propias. Los estilos individuales del mapa llevan las propiedades acumuladas. La extensión de marcadores tipográficos conserva el estilo de la fuente y los factores de escala. read_layer autodetecta .lyr, .lyrx, GeoStyler JSON y SLD por contenido.
+
+Los simbolizadores Fill, Line y Mark generan capas de símbolo. Text se convierte en una clase de etiqueta y Raster conserva selección de bandas, color de NoData y colorización por rampa, intervalos o valores. Los filtros de igualdad, sus conjunciones y disyunciones forman categorías. Una negación representa el símbolo por defecto cuando abarca la unión de las categorías. Las clases graduadas conservan por separado la inclusión de los límites inferior y superior. El lector convierte píxeles CSS a puntos. La opacidad general multiplica el alfa del color y la opacidad específica del relleno o del contorno. El intervalo ráster exportado distingue el mínimo de los cortes de clase.
+
+En GraphicFill, el producto de opacity y fillOpacity multiplica tanto el alfa del marcador como el de su trazo. La extensión cartoPortBackgroundOpacity conserva la opacidad independiente del fondo en estilos exportados por LYR. Una regla de simbología incondicional junto a reglas filtradas produce un error en modo estricto. El modo tolerante la omite y avisa.
+
+## Lectura de SLD 1.0.0 y 1.1.0
+
+parse_sld acepta XML UTF-8 o UTF-16 con BOM, texto XML o una ruta. Exige el espacio de nombres SLD en la raíz, una versión compatible y espacios de nombres reconocidos en los hijos. Dentro de Filter exige OGC o FES. Rechaza filtros vacíos, varios filtros en una regla y resultados no finitos al calcular los extremos y las posiciones relativas de una rampa. Conserva como texto todos los literales de PropertyIsEqualTo. Con matchCase="false", el modo estricto produce un error y el tolerante avisa y aplica una comparación sensible a mayúsculas. Lee estilos de usuario de NamedLayer y UserLayer. Los parámetros CssParameter y SvgParameter aportan colores, opacidad y medidas en píxeles, que se convierten a puntos. El lector admite símbolos de punto, línea y polígono, incluidas marcas tipográficas y patrones de relleno o trazo. Las reglas de igualdad y de rango se interpretan como categorías o clases graduadas cuando se ajustan al modelo. TextSymbolizer aporta la configuración de etiquetas y los denominadores se registran en la escala de la capa.
+
+El lector admite selección de canales RGB y escala de grises, así como mapas ráster de rampa, intervalos y valores. En SLD 1.0.0 la rampa usa el modo predeterminado del estándar OGC y omite el atributo type. Para clases discretas y valores exactos, type="intervals" y type="values" usan la extensión de GeoServer. Para describir ambos modos con elementos del estándar OGC, usa SE 1.1 con Categorize o Recode. Las instrucciones de procesamiento de LYR guardan el mínimo explícito, NoData y, en SE 1.1, la opacidad individual de cada clase para la ida y vuelta. Un cliente que ignore esas instrucciones puede mostrar diferencias en los límites, los píxeles NoData o la transparencia. La lectura de un Categorize externo conserva los intervalos abiertos y la pertenencia de los cortes. [Especificación OGC SE 1.1](https://docs.ogc.org/is/05-077r4/05-077r4.pdf#page=53)
+
+En SLD, ElseFilter representa el símbolo por defecto de categorías compatibles del mismo FeatureTypeStyle. Si la conversión ampliaría su alcance o se usa en TextSymbolizer, el modo estricto produce un error y el tolerante omite esa simbología o etiqueta y avisa. En ambos lectores, las escalas incompatibles entre reglas producen un error en modo estricto y una advertencia en modo tolerante, que conserva la escala de la primera regla. El modo tolerante omite negaciones arbitrarias de reglas de simbología y emite una advertencia.
+
+## Exportación y fidelidad
+
+- JSON conserva la jerarquía, los componentes originales de los colores, los valores sRGB y las referencias de origen.
+- QML genera un estilo por hoja de grupo. Usa milímetros para las medidas y capas nativas de QGIS para líneas tramadas, patrones de relleno y degradados. Las reglas de etiquetas traducen los identificadores SQL a expresiones QGIS. Las categorías de varios campos distinguen NULL, cadena vacía y texto con apariencia numérica. Si dos valores distintos aún producen la misma clave, la exportación devuelve un error. Los intervalos con extremos que el renderizador graduado de QGIS no puede representar usan RuleRenderer, con comparaciones explícitas para cada límite. Las posiciones terminales de las decoraciones se trasladan a vértices y las intermedias al centro. La colocación repetida se representa mediante el intervalo resultante.
+- GeoStyler usa reglas, escalas y medidas en píxeles CSS. Los degradados de polígonos se aproximan con el primer color de la rampa. Los rellenos de marcadores conservan las marcas, con separación aproximada al reconstruirse. Los estilos exportados incorporan la opacidad y las escalas aplicables de los grupos.
+- SLD genera capas con nombre en SLD 1.0 o SLD/SE 1.1. Emite GraphicFill y GraphicStroke para patrones y aproxima los degradados con el primer color de la rampa. SLD 1.0 usa ColorMapEntry. SLD 1.1 usa Interpolate, Categorize o Recode según el colorizador.
+
+Los filtros de etiquetas admiten comparaciones, predicados de nulos, AND, OR, NOT y paréntesis. QML y SLD rechazan caracteres prohibidos por XML 1.0 en los valores que serializan. Los marcadores tipográficos requieren la fuente correspondiente. La ida y vuelta conserva la simbología representable. Los estilos GeoStyler carecen de los metadatos del origen ArcGIS, como las conexiones y referencias espaciales.
+
+## Validación
+
+QGIS 4.4.1-Auckland cargó los estilos directos y los reconstruidos mediante GeoStyler. Las pruebas renderizaron polígonos, líneas, puntos y un ráster sintético con QgsMapSettings y QgsMapRendererSequentialJob y comprobaron los valores RGB de QImage.
+
+La tasa de lectura ciega pasó de 8,96 % a 76,92 % y a 99,32 % en la tercera evaluación, sobre 584 archivos. [Informe de evaluación](REPORT.md)
+
+La verificación posterior al análisis cubrió 619 archivos únicos de desarrollo y reserva. Se leyeron y exportaron los 619 (100,00 %). QGIS 4.4.1 cargó 691 estilos QML directos y 691 estilos regenerados desde GeoStyler. La tercera evaluación ciega conserva su cifra congelada de 580 de 584 (99,32 %). [Verificación del corpus completo](docs/full_corpus_eval.json)

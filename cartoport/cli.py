@@ -8,20 +8,28 @@ from pathlib import Path
 
 from . import (
     GroupLayer,
+    LayoutDocument,
     LyrError,
     UnsupportedLyrFeatureError,
+    parse_package,
+    parse_pagx,
+    parse_style,
     parse_stylx,
     read_layer,
     to_geostyler,
     to_geostyler_layers,
     to_json,
     to_qgis_style_xml,
+    to_qgs,
     to_qml,
     to_qml_layers,
+    to_qpt,
     to_sld,
 )
+from .exporters.qgs import _write_qgz_xml
+from .package_parser import PACKAGE_SUFFIXES
 
-STYLE_SUFFIXES = frozenset(
+STYLE_SUFFIXES = PACKAGE_SUFFIXES | frozenset(
     {".lyr", ".mxd", ".mxt", ".lyrx", ".mapx", ".aprx", ".json", ".sld"}
 )
 
@@ -55,8 +63,38 @@ def _write(destination, output):
         handle.write(output)
 
 
+def _read_document(source, *, strict, extract_dir=None):
+    if source.suffix.lower() in PACKAGE_SUFFIXES:
+        return parse_package(source, strict=strict, extract_dir=extract_dir)
+    if source.suffix.lower() == ".pagx":
+        return parse_pagx(source, strict=strict)
+    return read_layer(source, strict=strict)
+
+
+def _convert(document, format_name, sld_version, source):
+    if isinstance(document, LayoutDocument):
+        if format_name == "qpt":
+            return to_qpt(document)
+        if format_name == "json":
+            return _json(asdict(document))
+        raise UnsupportedLyrFeatureError(
+            ".pagx layouts export to qpt or json", feature=format_name
+        )
+    if format_name == "qpt":
+        raise UnsupportedLyrFeatureError(
+            "qpt export requires a .pagx layout", feature="qpt"
+        )
+    if format_name in ("qgs", "qgz"):
+        return to_qgs(document, base_dir=source.resolve().parent, title=source.stem)
+    return _export(document, format_name, sld_version)
+
+
 def _outputs(document, destination, source, args):
-    if args.format == "qml" and _grouped(document):
+    if (
+        args.format == "qml"
+        and not isinstance(document, LayoutDocument)
+        and _grouped(document)
+    ):
         styles = to_qml_layers(document)
         if not styles:
             raise UnsupportedLyrFeatureError("No renderable layers", feature="QML")
@@ -66,8 +104,8 @@ def _outputs(document, destination, source, args):
         }
     extension = {"geostyler": ".geostyler.json"}.get(args.format, "." + args.format)
     return {
-        destination / (source.stem + extension): _export(
-            document, args.format, args.sld_version
+        destination / (source.stem + extension): _convert(
+            document, args.format, args.sld_version, source
         )
     }
 
@@ -79,11 +117,14 @@ def _batch(args):
     report = args.report.resolve() if args.report else None
     if report and report.exists():
         raise FileExistsError(f"Report already exists: {report}")
+    suffixes = {".pagx"} if args.format == "qpt" else STYLE_SUFFIXES
+    if args.format == "json":
+        suffixes = suffixes | {".pagx"}
     paths = root.rglob("*") if args.recursive else root.iterdir()
     sources = sorted(
         path
         for path in paths
-        if path.suffix.lower() in STYLE_SUFFIXES
+        if path.suffix.lower() in suffixes
         and not path.is_symlink()
         and path != report
         and output not in path.parents
@@ -101,7 +142,24 @@ def _batch(args):
         relative = source.relative_to(root)
         item = {"file": relative.as_posix(), "outputs": []}
         try:
-            document = read_layer(source, strict=not args.lenient)
+            folder = output / relative.parent
+            is_project_package = (
+                args.format in ("qgs", "qgz")
+                and source.suffix.lower() in PACKAGE_SUFFIXES
+            )
+            if is_project_package:
+                target = folder / (source.stem + "." + args.format)
+                if target == report or target.exists():
+                    raise FileExistsError(
+                        f"Output already exists or reserved: {target}"
+                    )
+            document = _read_document(
+                source,
+                strict=not args.lenient,
+                extract_dir=folder / (source.name + ".data")
+                if is_project_package
+                else None,
+            )
             outputs = _outputs(document, output / relative.parent, source, args)
             for target in outputs:
                 if target == report or target.exists():
@@ -110,7 +168,10 @@ def _batch(args):
                     )
             for target, contents in outputs.items():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                _write(target, contents)
+                if args.format == "qgz":
+                    _write_qgz_xml(target, contents, overwrite=False)
+                else:
+                    _write(target, contents)
                 item["outputs"].append(target.relative_to(output).as_posix())
             status = "ok"
         except UnsupportedLyrFeatureError as exc:
@@ -142,26 +203,43 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="cartoport")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in (
-        ("inspect", "Print the layer model as JSON"),
-        ("convert", "Convert the layer style"),
-        ("validate", "Check that the layer file can be read"),
+        ("inspect", "Print the input model as JSON"),
+        ("convert", "Convert a style, project, or print layout"),
+        ("validate", "Check that the input file can be read"),
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument(
             "path",
             type=Path,
-            help="Input .lyr, .mxd, .mxt, .lyrx, .mapx, .aprx, .stylx, GeoStyler JSON, or SLD",
+            help=(
+                "Input .lyr, .mxd, .mxt, .lyrx, .mapx, .aprx, .pagx, .style, .stylx, GeoStyler JSON, "
+                "SLD, or ArcGIS package (.lpk, .mpk, .lpkx, .mpkx, .ppkx)"
+            ),
         )
         command.add_argument(
-            "--lenient", action="store_true", help="Allow recoverable style warnings"
+            "--lenient", action="store_true", help="Allow recoverable input warnings"
         )
         if name == "convert":
             command.add_argument(
                 "--format",
-                choices=("qml", "qgis-style", "json", "sld", "geostyler"),
+                choices=(
+                    "qml",
+                    "qgis-style",
+                    "json",
+                    "sld",
+                    "geostyler",
+                    "qgs",
+                    "qgz",
+                    "qpt",
+                ),
                 required=True,
             )
-            command.add_argument("-o", "--output", type=Path)
+            command.add_argument(
+                "-o",
+                "--output",
+                type=Path,
+                help="Output file or directory. Required for QGZ and package-to-project conversion.",
+            )
             command.add_argument(
                 "--recursive",
                 action="store_true",
@@ -182,8 +260,22 @@ def main(argv=None):
                 return _batch(args)
             if args.recursive or args.report:
                 parser.error("--recursive and --report require a directory input")
-        if args.path.suffix.lower() == ".stylx":
-            library = parse_stylx(args.path, strict=not args.lenient)
+            is_project_package = (
+                args.format in ("qgs", "qgz")
+                and args.path.suffix.lower() in PACKAGE_SUFFIXES
+            )
+            if (args.format == "qgz" or is_project_package) and not args.output:
+                parser.error("QGZ and package-to-project conversion require --output")
+            if is_project_package and args.output.exists():
+                raise FileExistsError(f"Output already exists: {args.output}")
+        else:
+            is_project_package = False
+        if args.path.suffix.lower() in {".stylx", ".style"}:
+            library = (
+                parse_style(args.path, strict=not args.lenient)
+                if args.path.suffix.lower() == ".style"
+                else parse_stylx(args.path, strict=not args.lenient)
+            )
             if args.command == "validate":
                 print(f"OK ({len(library.items)} style items)")
                 return 0
@@ -194,26 +286,43 @@ def main(argv=None):
                 output = _json(asdict(library))
             else:
                 raise UnsupportedLyrFeatureError(
-                    f"Style libraries (.stylx) only export to qgis-style or json, not {target_format}",
+                    f"Style libraries (.style/.stylx) only export to qgis-style or json, not {target_format}",
                     feature=target_format,
                 )
         else:
             if args.command == "convert" and args.format == "qgis-style":
                 raise UnsupportedLyrFeatureError(
-                    "qgis-style export requires a .stylx style library",
+                    "qgis-style export requires a .style or .stylx style library",
                     feature="qgis-style",
                 )
-            document = read_layer(args.path, strict=not args.lenient)
+            document = _read_document(
+                args.path,
+                strict=not args.lenient,
+                extract_dir=args.output.with_name(args.output.name + ".data")
+                if is_project_package
+                else None,
+            )
             if args.command == "validate":
-                print(f"OK ({len(document.layers)} root layers)")
+                if isinstance(document, LayoutDocument):
+                    print(
+                        f"OK ({len(document.pages)} pages, {len(document.elements)} root elements)"
+                    )
+                    for warning in document.warnings:
+                        print(warning, file=sys.stderr)
+                else:
+                    print(f"OK ({len(document.layers)} root layers)")
                 return 0
-            output = _export(
+            output = _convert(
                 document,
                 "json" if args.command == "inspect" else args.format,
                 getattr(args, "sld_version", None),
+                args.path,
             )
         if destination := getattr(args, "output", None):
-            _write(destination, output)
+            if args.format == "qgz":
+                _write_qgz_xml(destination, output, overwrite=False)
+            else:
+                _write(destination, output)
         else:
             sys.stdout.write(output)
         return 0

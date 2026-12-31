@@ -96,7 +96,7 @@ class LayerStream(BinaryStreamReader):
                             unsupported=True,
                         )
                     return value
-            version = self.u16() if spec.width == 2 else self.u32()
+            version = self.record_version(spec)
         with self.object_context(clsid, version, spec.name):
             if version not in spec.versions:
                 raise self.error(
@@ -117,6 +117,9 @@ class LayerStream(BinaryStreamReader):
             if obj_id is not None:
                 self.objects[obj_id] = clsid, value
             return value
+
+    def record_version(self, spec):
+        return self.u16() if spec.width == 2 else self.u32()
 
     def metadata_object(self, *kinds, end=None):
         """Locate a numbered object after a known opaque metadata block."""
@@ -1471,3 +1474,51 @@ def parse_lyr(source: bytes | str | Path) -> m.LayerDocument:
     """Read bytes or a filesystem path containing a binary layer file."""
     data = source if isinstance(source, bytes) else Path(source).read_bytes()
     return parse_layer_stream(CompoundFile(data).read_stream("Layer"))
+
+
+class _StyleStream(LayerStream):
+    """Embedded IPersistStream records in an ArcMap style object."""
+
+    def __init__(self, data):
+        super().__init__(data, stream_name="STYLE")
+        self.depth = 0
+        self.font_italic = False
+
+    def record(self, *expected, nullable=False, embedded=True, **layout):
+        if self.depth >= MAX_DEPTH:
+            raise self.error("Style object exceeds supported nesting depth")
+        self.depth += 1
+        try:
+            return super().record(
+                *expected, nullable=nullable, embedded=embedded, **layout
+            )
+        finally:
+            self.depth -= 1
+
+    def record_version(self, spec):
+        # StdFont stores a byte version followed by a two-byte character set.
+        return self.u8() if spec.name == "font" else super().record_version(spec)
+
+    def font(self, version):
+        self.font_italic = bool(int.from_bytes(self.peek(3)[2:], "little") & 2)
+        self.skip(1)
+        return super().font(version)
+
+    def text_options(self, version):
+        color, family, size, bold = super().text_options(version)
+        attributes = [
+            name
+            for name, enabled in (("Bold", bold), ("Italic", self.font_italic))
+            if enabled
+        ]
+        return m.TextSymbol(
+            "text", (m.Fill(color),), family, " ".join(attributes) or "Regular", size
+        )
+
+
+def _decode_style_object(data, *expected):
+    reader = _StyleStream(data)
+    value = reader.record(*expected)
+    if reader.remaining:
+        raise reader.error("Unexpected data after style object")
+    return value

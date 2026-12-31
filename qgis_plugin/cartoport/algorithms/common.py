@@ -10,21 +10,26 @@ from qgis.core import QgsProcessingException, QgsProcessingParameterFile
 from ..cartoport import (
     GroupLayer,
     LyrError,
-    read_layer,
     to_geostyler,
     to_geostyler_layers,
     to_json,
+    to_qgs,
     to_qml,
     to_qml_layers,
     to_sld,
 )
+from ..cartoport.cli import _read_document
+from ..cartoport.exporters.qgs import _write_qgz_xml
 
-FORMAT_OPTIONS = ("qml", "geostyler", "sld", "json")
+PROJECT_FORMATS = ("qgs", "qgz")
+FORMAT_OPTIONS = ("qml", "geostyler", "sld", "json", *PROJECT_FORMATS)
 FORMAT_LABELS = (
     "QGIS Named Style (.qml)",
     "GeoStyler JSON (.geostyler.json)",
     "OGC SLD (.sld)",
     "Normalized JSON (.json)",
+    "QGIS Project (.qgs)",
+    "Compressed QGIS Project (.qgz)",
 )
 SLD_VERSIONS = ("1.0.0", "1.1.0")
 FILE_BEHAVIOR = getattr(
@@ -42,20 +47,34 @@ def dump_json(value) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
-def load_style_document(path: Path, *, lenient: bool = False):
-    """Read an supported style document, wrapping errors as QgsProcessingException."""
+def load_style_document(
+    path: Path, *, lenient: bool = False, extract_dir: Path | None = None
+):
+    """Read a supported style document, wrapping errors as QgsProcessingException."""
     if not path.is_file():
         raise QgsProcessingException(f"Style file not found: {path}")
     try:
-        return read_layer(path, strict=not lenient)
+        return _read_document(path, strict=not lenient, extract_dir=extract_dir)
     except (LyrError, OSError) as exc:
         raise QgsProcessingException(
             f"Failed to read style '{path.name}': {exc}"
         ) from exc
 
 
-def export_document(document, format_name: str, sld_version: str = "1.0.0") -> str:
+def export_document(
+    document,
+    format_name: str,
+    sld_version: str = "1.0.0",
+    *,
+    source: Path | None = None,
+) -> str:
     """Export a LayerDocument to the requested text format."""
+    if format_name in PROJECT_FORMATS:
+        return to_qgs(
+            document,
+            base_dir=source.resolve().parent if source else None,
+            title=source.stem if source else "",
+        )
     if format_name == "json":
         return to_json(document)
     if format_name == "qml":
@@ -82,6 +101,14 @@ def write_text(destination: Path, content: str, *, overwrite: bool = True) -> No
         "w" if overwrite else "x", encoding="utf-8", newline="\n"
     ) as handle:
         handle.write(content)
+
+
+def write_output(destination, content, format_name, *, overwrite=True):
+    if format_name == "qgz":
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _write_qgz_xml(destination, content, overwrite=overwrite)
+    else:
+        write_text(destination, content, overwrite=overwrite)
 
 
 def resolve_child_qml(document, child_layer: str = "") -> tuple[str, str]:

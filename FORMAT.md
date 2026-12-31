@@ -20,6 +20,14 @@ Las estructuras internas de plantillas de edición y Maplex se recorren en las v
 
 Las rutas del directorio MS-CFB admiten hasta 64 componentes. En los grupos v9 el formato carece de una longitud por hijo y las búsquedas heurísticas usan el límite del grupo.
 
+## Disenos de impresion .pagx y plantillas .qpt
+
+parse_pagx acepta un CIMLayoutDocument con layoutDefinition o un CIMLayout directo. Lee medidas en pulgadas, milimetros, centimetros y puntos, y convierte el origen inferior izquierdo de la geometria de pagina al origen superior izquierdo del modelo. Los grupos conservan sus hijos y el JSON de inspeccion conserva las propiedades de cada elemento. En modo flexible, los elementos no admitidos o invalidos se omiten con un aviso. [Especificacion publica de CIM](https://github.com/Esri/cim-spec/blob/main/docs/v3/CIMDocument.md#cimlayoutdocument)
+
+to_qpt crea paginas, marcos de mapa, etiquetas, leyendas, escalas graficas, imagenes, formas y grupos nativos de QGIS. La rotacion de camara cambia de signo para ajustarse a la convencion de QGIS. La extension explicita tiene prioridad sobre la estimada a partir del centro y la escala cuando se conocen las unidades del CRS. Las leyendas, escalas y flechas mantienen sus vinculos a los marcos. [Camara de ArcGIS Pro](https://doc.esri.com/en/arcgis-pro/latest/arcpy/mapping/camera-class.html) · [API de QgsLayoutItemMap](https://api.qgis.org/api/classQgsLayoutItemMap.html)
+
+La plantilla usa las capas del proyecto receptor. Los poligonos se representan con su rectangulo envolvente y la flecha de norte con un SVG de QGIS. Las referencias a imagenes se conservan, con soporte para imagenes que ya vienen codificadas en base64. Los estilos Esri detallados, las expresiones de texto dinamico y las series de mapas quedan fuera de esta conversion. Se verifico la carga de la plantilla con QgsPrintLayout en QGIS 4.4.1.
+
 ## Documentos binarios de ArcMap .mxd y .mxt
 
 parse_mxd acepta bytes o una ruta a un contenedor MS-CFB con flujo Maps. read_layer usa la presencia de Maps y la ausencia de Layer para detectarlo. Los dos tipos de archivo se identifican como mxd en LayerDocument. Cada mapa raiz se devuelve como GroupLayer con su nombre y su referencia espacial. Los mapas insertos se conservan como grupos dentro de su mapa contenedor.

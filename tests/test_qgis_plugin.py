@@ -15,7 +15,7 @@ from scripts.verify_public_release import verify_plugin
 def test_qgis_plugin_zip(tmp_path):
     first = build_plugin(tmp_path / "first")
     second = build_plugin(tmp_path / "second")
-    assert first.name == "cartoport-0.2.0.zip"
+    assert first.name == "cartoport-0.1.0.zip"
     assert first.read_bytes() == second.read_bytes()
     with ZipFile(first) as archive:
         metadata = archive.read("cartoport/metadata.txt").decode("utf-8")
@@ -80,6 +80,17 @@ try:
     })
     assert converted["LAYER_COUNT"] == 1
     assert target.is_file()
+
+    for choice, extension in ((4, ".qgs"), (5, ".qgz")):
+        project_path = root / ("project" + extension)
+        converted = run("convert_style", {
+            "INPUT": str(source), "FORMAT": choice, "OUTPUT": str(project_path),
+        })
+        assert converted["LAYER_COUNT"] == 1
+        assert project_path.is_file()
+        assert project.read(str(project_path))
+        assert len(project.mapLayers()) == 1
+        project.clear()
 
     layer = QgsVectorLayer("Point?crs=EPSG:4326", "target", "memory")
     project.addMapLayer(layer)

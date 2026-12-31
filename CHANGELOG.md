@@ -1,13 +1,15 @@
 # Registro de cambios
 
-## 0.2.0
+## 0.1.0
 
 - Renombrado del paquete, CLI y plugin de QGIS a CartoPort (`cartoport`).
 - Lector binario limpio de documentos ArcMap `.mxd` y `.mxt` (flujo `Maps`, marcos de mapa y mapas insertos anidados) con reutilización de simbología `IPersistStream` hacia QML, GeoStyler, SLD y JSON.
 - Lector de bibliotecas de estilos ArcGIS Pro `.stylx` (SQLite CIM) con exportación a XML nativo de administrador de estilos QGIS (`styles.xml`) mediante `to_qgis_style_xml` y CLI `--format qgis-style`.
 - Lector de mapas y proyectos `.mapx` y `.aprx` (ZIP con JSON CIM embebido) integrado en `read_layer` y CLI.
-
-## 0.1.0
+- Exportación nativa a proyectos QGIS (`.qgs` y `.qgz`) con jerarquía de grupos, visibilidad, escalas, opacidad, etiquetas y fuentes de datos, más lectura de paquetes ArcGIS (`.lpk`, `.mpk`, `.lpkx`, `.mpkx`, `.ppkx`).
+- Lector puro en Python para bases Microsoft Jet 4 (`.mdb`) y bibliotecas ArcMap `.style` con exportación directa a `styles.xml` de QGIS mediante `parse_style` y CLI `--format qgis-style`.
+- Lector de diseños de impresión ArcGIS Pro `.pagx` y exportador nativo a plantillas QGIS `.qpt` (`parse_pagx`, `to_qpt`, CLI `--format qpt`).
+- Crate independiente en Rust puro sin dependencias externas (`rust/cartoport-lyr`, licencia `MIT OR Apache-2.0`, compatible con `wasm32-unknown-unknown`) para `.lyr` y `.mxd` binarios, junto con el borrador de propuesta `docs/RUSTGIS_RFC.md`.
 
 - GeoStyler conserva la opacidad multiplicativa del motivo y su trazo. Las reglas incondicionales mezcladas con reglas filtradas se rechazan en modo estricto.
 - QML traduce filtros SQL de etiquetas, conserva los extremos abiertos con RuleRenderer y distingue nulos, texto y números en categorías de varios campos.

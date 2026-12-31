@@ -449,3 +449,39 @@ class StyleLibrary:
     metadata: dict[str, Any]
     warnings: tuple[str, ...] = ()
     skipped_items: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LayoutPage:
+    """A print page with dimensions in millimetres."""
+
+    name: str
+    width_mm: float
+    height_mm: float
+    orientation: str
+
+
+@dataclass(frozen=True)
+class LayoutElement:
+    """A layout item in page-local, top-left millimetre coordinates."""
+
+    kind: str
+    name: str
+    x_mm: float
+    y_mm: float
+    width_mm: float
+    height_mm: float
+    visible: bool
+    rotation: float
+    properties: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class LayoutDocument:
+    """An ordered collection of print pages and layout elements."""
+
+    name: str
+    pages: tuple[LayoutPage, ...]
+    elements: tuple[LayoutElement, ...]
+    source_format: str
+    warnings: tuple[str, ...] = ()

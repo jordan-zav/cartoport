@@ -18,7 +18,7 @@ if __package__:
 else:
     from build_qgis_plugin import PLUGIN_NAME, ROOT, plugin_files
 
-VERSION = "0.2.0"
+VERSION = "0.1.0"
 DRIVE_PATH = re.compile(rb"(?i)(?<![a-z0-9_])[a-z]:[\\/]")
 PRIVATE_REFERENCE = re.compile(bytes.fromhex("4e474541"), re.IGNORECASE)
 

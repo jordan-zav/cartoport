@@ -417,7 +417,7 @@ def _rule_renderer_required(classes):
     )
 
 
-def _vector(root, layer):
+def _vector(root, layer, *, allow_default=False):
     renderer = layer.renderer
     labels = (
         [item for item in layer.labels if item.enabled and label_field(item.expression)]
@@ -508,7 +508,7 @@ def _vector(root, layer):
             )
             _symbol(symbols, entry.symbol, index, *rotation)
         ET.SubElement(render, "classificationMethod", id="Custom")
-    elif renderer is not None or not labels:
+    elif renderer is not None or (not labels and not allow_default):
         raise unsupported("No supported vector renderer", "renderer")
     text(root, "layerOpacity", layer.opacity)
     root.set("labelsEnabled", str(int(bool(labels))))
@@ -553,18 +553,22 @@ def _category_value(value):
     return "string", value
 
 
-def _raster(root, layer):
+def _raster(root, layer, *, allow_default=False):
     renderer = layer.renderer
-    if renderer is None:
+    if renderer is None and not allow_default:
         raise unsupported("No supported raster renderer", "colorizer")
     node = ET.SubElement(
         ET.SubElement(root, "pipe"),
         "rasterrenderer",
         opacity=str(layer.opacity),
         alphaBand="-1",
-        nodataColor=_color(renderer.nodata_color) if renderer.nodata_color else "",
+        nodataColor=_color(renderer.nodata_color)
+        if renderer and renderer.nodata_color
+        else "",
     )
-    if isinstance(renderer, m.RasterRgbRenderer):
+    if renderer is None:
+        node.attrib.update(type="singlebandgray", grayBand="1", gradient="BlackToWhite")
+    elif isinstance(renderer, m.RasterRgbRenderer):
         node.attrib.update(
             type="multibandcolor",
             redBand=str(renderer.red_band),

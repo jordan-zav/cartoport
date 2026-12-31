@@ -18,18 +18,20 @@ from qgis.core import (
 from ..cartoport import (
     LyrError,
     UnsupportedLyrFeatureError,
-    read_layer,
     to_qml_layers,
 )
-from ..cartoport.cli import STYLE_SUFFIXES
+from ..cartoport.cli import STYLE_SUFFIXES, _read_document
+from ..cartoport.package_parser import PACKAGE_SUFFIXES
 from .common import (
     FILE_BEHAVIOR,
     FORMAT_LABELS,
     FORMAT_OPTIONS,
+    PROJECT_FORMATS,
     SLD_VERSIONS,
     dump_json,
     export_document,
     is_grouped,
+    write_output,
     write_text,
 )
 
@@ -183,8 +185,21 @@ class BatchConvertStylesAlgorithm(QgsProcessingAlgorithm):
             relative = source.relative_to(root)
             item = {"file": relative.as_posix(), "outputs": []}
             try:
-                document = read_layer(source, strict=not lenient)
                 dest_dir = output_dir / relative.parent
+                destination = dest_dir / f"{source.stem}{ext}"
+                is_project_package = (
+                    format_name in PROJECT_FORMATS
+                    and source.suffix.lower() in PACKAGE_SUFFIXES
+                )
+                if is_project_package and not overwrite and destination.exists():
+                    raise FileExistsError(f"Output already exists: {destination}")
+                document = _read_document(
+                    source,
+                    strict=not lenient,
+                    extract_dir=dest_dir / (destination.name + ".data")
+                    if is_project_package
+                    else None,
+                )
                 if format_name == "qml" and is_grouped(document):
                     styles = to_qml_layers(document)
                     if not styles:
@@ -197,8 +212,8 @@ class BatchConvertStylesAlgorithm(QgsProcessingAlgorithm):
                     }
                 else:
                     targets = {
-                        dest_dir / f"{source.stem}{ext}": export_document(
-                            document, format_name, sld_version
+                        destination: export_document(
+                            document, format_name, sld_version, source=source
                         )
                     }
                 if summary_path in targets:
@@ -210,7 +225,7 @@ class BatchConvertStylesAlgorithm(QgsProcessingAlgorithm):
                         if target.exists():
                             raise FileExistsError(f"Output already exists: {target}")
                 for target, contents in targets.items():
-                    write_text(target, contents, overwrite=overwrite)
+                    write_output(target, contents, format_name, overwrite=overwrite)
                     item["outputs"].append(target.relative_to(output_dir).as_posix())
                 status = "ok"
             except UnsupportedLyrFeatureError as exc:

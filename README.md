@@ -1,15 +1,18 @@
 # cartoport
 
-Convert ArcGIS Desktop .lyr, ArcMap .mxd and .mxt, ArcGIS Pro .lyrx, .mapx and supported .aprx projects, GeoStyler Style JSON, and OGC SLD through a shared Python model. Use the Python API or CLI to export ArcGIS Pro .stylx libraries to QGIS styles.xml. The package supports Python 3.10 and later, has zero runtime dependencies, and is licensed under MIT.
+Convert ArcGIS Desktop .lyr, ArcMap .mxd and .mxt, ArcGIS Pro .lyrx, .mapx supported .aprx projects, ArcGIS packages, GeoStyler Style JSON, and OGC SLD through a shared Python model. Use the Python API or CLI to export ArcGIS Pro .stylx libraries to QGIS styles.xml. The package supports Python 3.10 and later, has zero runtime dependencies, and is licensed under MIT.
 
-| Input | QGIS QML | GeoStyler JSON | SLD 1.0.0 / 1.1.0 | Model JSON |
-| --- | --- | --- | --- | --- |
+| Input | QGIS QML | GeoStyler JSON | SLD 1.0.0 / 1.1.0 | Model JSON | QGIS project |
+| --- | --- | --- | --- | --- | --- |
 | ArcGIS Desktop .lyr | ✓ | ✓ | ✓ | ✓ |
 | ArcMap .mxd / .mxt | ✓ | ✓ | ✓ | ✓ |
 | ArcGIS Pro .lyrx | ✓ | ✓ | ✓ | ✓ |
 | ArcGIS Pro .mapx / .aprx with embedded CIM map JSON | ✓ | ✓ | ✓ | ✓ |
+| ArcGIS packages .lpk / .mpk / .lpkx / .mpkx / .ppkx | ? | ? | ? | ? | ? |
 | GeoStyler Style JSON | ✓ | ✓ | ✓ | ✓ |
 | OGC SLD 1.0.0 / SE 1.1.0 | ✓ | ✓ | ✓ | ✓ |
+
+ArcGIS Pro .pagx print layouts can be exported to QGIS .qpt templates or model JSON.
 
 ## Command line
 
@@ -17,16 +20,22 @@ Convert ArcGIS Desktop .lyr, ArcMap .mxd and .mxt, ArcGIS Pro .lyrx, .mapx and s
 python -m pip install .
 cartoport inspect layer.lyrx
 cartoport validate layer.lyr
+cartoport validate layout.pagx
+cartoport inspect layout.pagx
+cartoport convert layout.pagx --format qpt -o layout.qpt
+cartoport convert layout.pagx --format json -o layout.json
 cartoport convert layer.lyr --format geostyler -o layer.geostyler.json
 cartoport convert layer.geostyler.json --format qml -o layer.qml
 cartoport convert layer.lyrx --format sld --sld-version 1.1.0 -o layer.sld
 cartoport convert layer.sld --format qml -o layer.qml
+cartoport convert map.mxd --format qgs -o map.qgs
+cartoport convert map.mpkx --format qgz -o map.qgz
 cartoport convert layers --format qml -o converted --recursive --report summary.json
 ~~~
 
-Use any of `qml`, `geostyler`, `json`, or `sld` in batch mode. Batch conversion scans .lyr, .lyrx, .mapx, .aprx, .json, and .sld files, reproduces the input subdirectory structure, and writes one QML per leaf of a group into a numbered style directory. The optional report lists output files and totals for successful, unsupported, and failed inputs. Use `--recursive` to include nested input directories.
+Use `qml`, `geostyler`, `json`, `sld`, `qgs`, or `qgz` in batch mode. Batch conversion scans layer files, maps, projects, packages, GeoStyler JSON, and SLD, reproduces the input subdirectory structure, and writes one QML per leaf of a group into a numbered style directory. The optional report lists output files and totals for successful, unsupported, and failed inputs. Use `--recursive` to include nested input directories. Batch QPT conversion scans .pagx files. Batch JSON conversion includes .pagx alongside the other inputs.
 
-Single-file conversion writes to standard output by default. A group exported as QML or GeoStyler in single-file mode produces a JSON map keyed by layer path. The CLI creates outputs exclusively. Exit codes are 0 for success, 2 for malformed input or I/O errors, and 3 for unsupported content. In batch mode, errors take precedence over unsupported inputs.
+Single-file text conversion writes to standard output by default. QGZ and package-to-project conversion require an output path. Package-to-project conversion extracts data into a sibling .data directory. Keep the extracted data available when opening the project. A group exported as QML or GeoStyler in single-file mode produces a JSON map keyed by layer path. The CLI creates outputs exclusively. Exit codes are 0 for success, 2 for malformed input or I/O errors, and 3 for unsupported content. In batch mode, errors take precedence over unsupported inputs.
 
 ## Python API
 
@@ -44,6 +53,20 @@ qml = to_qml(restored)
 ~~~python
 from pathlib import Path
 
+from cartoport import parse_package, to_qgs, write_qgz
+
+document = parse_package("map.mpkx", extract_dir="map_data")
+Path("map.qgs").write_text(to_qgs(document, title="Survey"), encoding="utf-8")
+write_qgz(document, "map.qgz", title="Survey")
+~~~
+
+`to_qgs` returns project XML and `write_qgz` writes a ZIP containing a single .qgs file. Both accept a layer or a document, an optional project title, and a `base_dir` for resolving relative data source paths. The project keeps the layer tree and uses OGR for vector data and GDAL for rasters. The .qgz archive stores the project and references the original or extracted datasets on disk.
+
+`parse_package` reads the embedded project, map, or layer using the existing document parsers. ZIP is built in. For 7-Zip archives, put the `7z` executable on PATH. Supply `extract_dir` to keep the package files and relink matching local data, including shapefiles, file geodatabases and rasters. Extraction refuses to overwrite existing files. Missing or ambiguous data references retain their original values. Without `extract_dir`, only the embedded document is read.
+
+~~~python
+from pathlib import Path
+
 from cartoport import parse_stylx, to_qgis_style_xml
 
 library = parse_stylx("library.stylx")
@@ -52,13 +75,44 @@ Path("styles.xml").write_text(to_qgis_style_xml(library), encoding="utf-8")
 
 `parse_stylx` accepts bytes or a file path and returns a `StyleLibrary` with `StyleItem` entries, metadata, warnings, and the names of skipped items. Import the resulting XML through the QGIS Style Manager (or run `cartoport convert library.stylx --format qgis-style -o styles.xml`). Standalone colors become constant ramps, and text symbols become text formats.
 
+For ArcMap .style libraries stored in unencrypted Jet 4 databases, use
+`parse_style` with the same exporter.
+
+```python
+from cartoport import parse_style, to_qgis_style_xml
+
+library = parse_style("library.style", strict=False)
+xml = to_qgis_style_xml(library)
+```
+
+`parse_style` accepts a path or bytes. It reads fill, line, marker, and text
+symbols, standalone colors, and algorithmic and multipart ramps. The library
+reports skipped layout tables and, with `strict=False`, unsupported or malformed
+style objects. Character markers retain their original font family. Install the
+corresponding fonts in QGIS for the original glyphs.
+
 `LyrFormatError` and `UnsupportedLyrFeatureError` provide format, stream, and object context when available. For CIM, GeoStyler, and SLD, `strict=False` collects warnings for recoverable cases. The reader preserves data-source references in the model without opening referenced datasets.
 
 Cross-format conversions may simplify gradient fills and marker placement where style models differ. Both SLD exports preserve discrete raster classifications when read back by cartoport. Font markers require the corresponding font. See [format coverage](FORMAT.md) and the [evaluation report](REPORT.md).
 
+### Print layouts
+
+~~~python
+from pathlib import Path
+
+from cartoport import parse_pagx, to_qpt
+
+layout = parse_pagx("layout.pagx", strict=False)
+Path("layout.qpt").write_text(to_qpt(layout), encoding="utf-8")
+~~~
+
+`parse_pagx` accepts a file path or JSON bytes and returns a `LayoutDocument` with `LayoutPage` and `LayoutElement` entries. The dimensions and page-local positions are in millimetres, measured from the top-left corner. Lenient mode skips unsupported or malformed elements and records warnings. In lenient mode invalid JSON returns an empty model with a warning. QPT conversion requires a readable page.
+
+Load the .qpt from the QGIS layout editor. Map frames and legends use layers in the receiving QGIS project. Keep relative image assets with the template. North arrows use a bundled QGIS SVG, and polygon graphics use a rectangular bounding box. The native import was tested with QGIS 4.4.1. See [layout coverage](FORMAT.md#disenos-de-impresion-pagx-y-plantillas-qpt).
+
 ## QGIS Processing plugin
 
-Build the ZIP with `python scripts/build_qgis_plugin.py`. In QGIS 3.28 or later or QGIS 4, with Python 3.10 or later, open **Plugins → Manage and Install Plugins → Install from ZIP** and select `dist/cartoport-0.2.0.zip`. Enable **CartoPort** and open the Processing Toolbox. The ZIP bundles the reader and installs as a standalone plugin.
+Build the ZIP with `python scripts/build_qgis_plugin.py`. In QGIS 3.28 or later or QGIS 4, with Python 3.10 or later, open **Plugins → Manage and Install Plugins → Install from ZIP** and select `dist/cartoport-0.1.0.zip`. Enable **CartoPort** and open the Processing Toolbox. The ZIP bundles the reader and installs as a standalone plugin.
 
 | Processing algorithm | Action |
 | --- | --- |

@@ -26,3 +26,15 @@ jobs:
           python -m pytest tests
       - run: python scripts/build_qgis_plugin.py
       - run: python scripts/verify_public_release.py
+
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/cartoport-lyr
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown
+      - run: cargo +stable test --locked
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable build --locked --target wasm32-unknown-unknown

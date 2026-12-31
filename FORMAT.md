@@ -24,9 +24,9 @@ Las rutas del directorio MS-CFB admiten hasta 64 componentes. En los grupos v9 e
 
 parse_pagx acepta un CIMLayoutDocument con layoutDefinition o un CIMLayout directo. Lee medidas en pulgadas, milimetros, centimetros y puntos, y convierte el origen inferior izquierdo de la geometria de pagina al origen superior izquierdo del modelo. Los grupos conservan sus hijos y el JSON de inspeccion conserva las propiedades de cada elemento. En modo flexible, los elementos no admitidos o invalidos se omiten con un aviso. [Especificacion publica de CIM](https://github.com/Esri/cim-spec/blob/main/docs/v3/CIMDocument.md#cimlayoutdocument)
 
-to_qpt crea paginas, marcos de mapa, etiquetas, leyendas, escalas graficas, imagenes, formas y grupos nativos de QGIS. La rotacion de camara cambia de signo para ajustarse a la convencion de QGIS. La extension explicita tiene prioridad sobre la estimada a partir del centro y la escala cuando se conocen las unidades del CRS. Las leyendas, escalas y flechas mantienen sus vinculos a los marcos. [Camara de ArcGIS Pro](https://doc.esri.com/en/arcgis-pro/latest/arcpy/mapping/camera-class.html) · [API de QgsLayoutItemMap](https://api.qgis.org/api/classQgsLayoutItemMap.html)
+to_qpt crea paginas, marcos de mapa, etiquetas, leyendas, escalas graficas, imagenes, formas, polilineas y grupos nativos de QGIS. La rotacion de camara cambia de signo para ajustarse a la convencion de QGIS. La extension explicita tiene prioridad sobre la estimada a partir del centro y la escala cuando se conocen las unidades del CRS. Las leyendas, escalas y flechas mantienen sus vinculos a los marcos. [Camara de ArcGIS Pro](https://doc.esri.com/en/arcgis-pro/latest/arcpy/mapping/camera-class.html) · [API de QgsLayoutItemMap](https://api.qgis.org/api/classQgsLayoutItemMap.html)
 
-La plantilla usa las capas del proyecto receptor. Los poligonos se representan con su rectangulo envolvente y la flecha de norte con un SVG de QGIS. Las referencias a imagenes se conservan, con soporte para imagenes que ya vienen codificadas en base64. Los estilos Esri detallados, las expresiones de texto dinamico y las series de mapas quedan fuera de esta conversion. Se verifico la carga de la plantilla con QgsPrintLayout en QGIS 4.4.1.
+La plantilla usa las capas del proyecto receptor. Las polilineas conservan sus vertices, el color y el ancho del trazo, y cada trayecto se exporta como un elemento editable. Los poligonos se representan con su rectangulo envolvente y la flecha de norte con un SVG de QGIS. Las referencias a imagenes se conservan, con soporte para imagenes que ya vienen codificadas en base64. Los estilos Esri detallados, las expresiones de texto dinamico y las series de mapas quedan fuera de esta conversion. Se verifico la carga de la plantilla con QgsPrintLayout en QGIS 4.4.1.
 
 ## Documentos binarios de ArcMap .mxd y .mxt
 
@@ -53,11 +53,13 @@ El lector acepta JSON UTF-8 con BOM opcional. Comprueba el tipo de documento y l
 
 La simbología admite trazos y rellenos sólidos, marcadores vectoriales rectangulares o circulares y marcadores de carácter con su fuente y anclaje absoluto. CIMGeometricEffectDashes aporta una secuencia de guiones y espacios en puntos, conservando los segmentos positivos. CIMMarkerPlacementAlongLineSameSize aporta el intervalo, el desplazamiento longitudinal y transversal y el indicador de rotación respecto a la línea. El lector invierte las capas de símbolo de polígono y línea para dibujarlas de abajo hacia arriba en QGIS.
 
-En modo estricto, los tipos CIM desconocidos, las versiones principales ajenas a CIM 3 y las URI de capa duplicadas producen un error. El modo tolerante avisa de las URI duplicadas y conserva la primera definición. Se rechazan números no finitos, incluidos los que llegan como texto en campos numéricos o resultan de sumar los pesos de una rampa. Los errores de lectura pueden incluir stream_name, offset, clsid, version y feature.
+En modo estricto, los tipos CIM desconocidos, las versiones principales ajenas a CIM 1, 2 y 3 y las URI de capa duplicadas producen un error. El modo tolerante avisa de las URI duplicadas y conserva la primera definición. Se rechazan números no finitos, incluidos los que llegan como texto en campos numéricos o resultan de sumar los pesos de una rampa. Los errores de lectura pueden incluir stream_name, offset, clsid, version y feature.
 
 ## Mapas .mapx y proyectos ZIP .aprx
 
 parse_mapx resuelve las URI de capas del CIMMapDocument en el orden del mapa y aplica las comprobaciones de jerarquía de .lyrx. parse_aprx admite proyectos ZIP con documentos .mapx o JSON CIMMapDocument/CIMMap autocontenidos. Cada mapa se convierte en un grupo. El lector comprueba las rutas de los miembros y limita el número de entradas y el tamaño descomprimido del JSON. Los archivos se leen dentro del ZIP sin extraerlos al disco. La importación de proyectos se limita a mapas con sus definiciones de capa disponibles en el propio JSON.
+
+Las pruebas de los 14 archivos p?blicos buscan samples/open_public de forma predeterminada. CARTOPORT_OPEN_PUBLIC_SAMPLES indica otro directorio del mismo corpus y LYR_QGIS_PYTHON activa la comprobaci?n en QGIS 4.4.1.
 
 ## Bibliotecas .stylx y estilos QGIS
 

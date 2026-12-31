@@ -119,6 +119,9 @@ class LayerStream(BinaryStreamReader):
             return value
 
     def record_version(self, spec):
+        # StdFont stores a byte version followed by a 16-bit character set.
+        if spec.name == "font":
+            return self.u8()
         return self.u16() if spec.width == 2 else self.u32()
 
     def metadata_object(self, *kinds, end=None):
@@ -156,11 +159,17 @@ class LayerStream(BinaryStreamReader):
         self.skip(1)
         return m.Color("CMYK", values, float(not is_null))
 
-    def style(self, styles):
+    def style(self, styles, *, fallback=None):
         index = self.u32()
-        if index >= len(styles):
-            raise self.error(f"Unsupported symbol style {index}", unsupported=True)
-        return styles[index]
+        if index < len(styles):
+            return styles[index]
+        if fallback and index in fallback:
+            value = fallback[index]
+            self.warnings.append(
+                f"Extended symbol style {index} approximated as {value}"
+            )
+            return value
+        raise self.error(f"Unsupported symbol style {index}", unsupported=True)
 
     def line(self, version):
         line = m.Line(self.record(*COLOR), self.f64(), self.style(LINE_STYLES))
@@ -171,7 +180,7 @@ class LayerStream(BinaryStreamReader):
         outline = self.record(*LINE, nullable=True)
         color = self.record(*COLOR)
         self.skip(4)
-        style = self.style(FILL_STYLES)
+        style = self.style(FILL_STYLES, fallback={79: "solid"})
         self.skip(4)
         return m.Fill(color, outline, style)
 
@@ -345,22 +354,47 @@ class LayerStream(BinaryStreamReader):
     def legend_group(self, version):
         self.skip(4)
         heading = self.text()
-        return heading, tuple(
-            self.record("legend_class") for _ in range(self.count(22))
-        )
+        classes = []
+        for _ in range(self.count(22)):
+            if self.peek(22) == bytes(2) + b"\xff" * 4 + GUIDS["legend_class"]:
+                self.skip(6)
+            classes.append(self.record("legend_class"))
+        return heading, tuple(classes)
 
     def legend_class(self, version):
         symbol = self.record(*SYMBOL, "raster_swatch", "raster_ramp", nullable=True)
-        if self.in_map and self.peek(10).startswith(b"\0\0\x02\0\0\0\0\0"):
-            self.skip(8)
-        elif self.in_map and self.peek(10).startswith(b"\x02\0\0\0\0\0"):
-            size = int.from_bytes(self.peek(10)[6:], "little")
-            if size >= 4 and size % 2 == 0 and size <= self.remaining - 10:
-                self.skip(6)
+        self.legend_label_prefix()
         label = self.text()
         description = self.text()
         self.skip(20 if version == 2 else 16)
         return symbol, label, description
+
+    def legend_label_prefix(self):
+        # Some classes prepend 32-bit flags and tagged null fields to the label.
+        pair = b"\x02" + bytes(5)
+        if self.in_map:
+            if self.peek(8) == bytes(2) + pair:
+                self.skip(8)
+            elif self.peek(10).startswith(pair):
+                size = int.from_bytes(self.peek(10)[6:], "little")
+                if 4 <= size <= self.remaining - 10 and not size % 2:
+                    self.skip(6)
+            return
+        data = self.data
+        end = self.end
+        offset = self.offset
+        if self.peek(2) == bytes(2):
+            cursor = offset + 2
+            while cursor + 4 <= end and data[cursor : cursor + 4] in (
+                bytes(4),
+                b"\x01" + bytes(3),
+            ):
+                cursor += 4
+            start = cursor
+            while cursor + 6 <= end and data[cursor : cursor + 6] == pair:
+                cursor += 6
+            if cursor - start >= 12 or (cursor > start > offset + 2):
+                self.offset = cursor
 
     def unique(self, version):
         field_count = self.count(4)
@@ -386,15 +420,31 @@ class LayerStream(BinaryStreamReader):
         group_count = self.count(22)
         groups = []
         for index in range(group_count):
-            if self.in_map:
-                if index and self.peek(18) == b"\0\0" + GUIDS["legend_group"]:
-                    self.skip(2)
-                elif self.peek(22) == b"\x02" + bytes(5) + GUIDS["legend_group"]:
-                    self.skip(6)
+            header = self.peek(22)
+            if index and header[:18] == bytes(2) + GUIDS["legend_group"]:
+                self.skip(2)
+            elif header[6:] == GUIDS["legend_group"] and header[:6] in (
+                b"\x02" + bytes(5),
+                bytes(2) + b"\x02" + bytes(3),
+            ):
+                self.skip(6)
             groups.append(self.record("legend_group"))
         self.skip(18 if version == 5 else 16)
         values = {}
-        if self.in_map and self.peek(10) == b"\0\0\0\0\0\0\x01\0\0\0":
+        header = self.peek(14)
+        extra_count = int.from_bytes(header[6:10], "little")
+        first_size = int.from_bytes(header[10:], "little")
+        if (
+            self.in_map
+            and header[:10] == bytes(6) + b"\x01" + bytes(3)
+            or (
+                version == 5
+                and header[:6] == bytes(6)
+                and 0 < extra_count <= (self.remaining - 10) // 16
+                and 2 <= first_size <= self.remaining - 14
+                and first_size % 2 == 0
+            )
+        ):
             self.skip(6)
         elif self.in_map and self.peek(4) == b"\0\0\x01\0":
             self.skip(2)
@@ -531,6 +581,9 @@ class LayerStream(BinaryStreamReader):
     def filegdb_factory(self, version):
         self.skip(4)
 
+    def enterprise_workspace_factory(self, version, *, feature_dataset):
+        self.skip(4 if feature_dataset else 2)
+
     def shapefile_factory(self, version):
         for _ in range(self.count(10)):
             self.text()
@@ -539,6 +592,8 @@ class LayerStream(BinaryStreamReader):
                 self.text()
             elif variant == 3:
                 self.i32()
+            elif variant == 0x2011:  # VT_ARRAY | VT_UI1
+                self.skip(self.u32())
             else:
                 raise self.error("Unsupported property variant", unsupported=True)
 
@@ -547,11 +602,18 @@ class LayerStream(BinaryStreamReader):
         if self.u8() != 1:
             raise self.error("Invalid property set marker")
         self.workspace_properties(
-            "property_set", "filegdb_factory", feature_dataset=feature_dataset
+            "property_set",
+            "filegdb_factory",
+            "enterprise_workspace_factory",
+            feature_dataset=feature_dataset,
         )
 
     def workspace_properties(self, *expected, feature_dataset):
-        has_property_set = self.peek(16) == GUIDS["property_set"]
+        header = self.peek(16)
+        if header == GUIDS["enterprise_workspace_factory"]:
+            self.record(*expected, embedded=True, feature_dataset=feature_dataset)
+            return
+        has_property_set = header == GUIDS["property_set"]
         self.record(*expected, embedded=True)
         if feature_dataset and has_property_set:
             self.skip(2)
@@ -774,6 +836,9 @@ class LayerStream(BinaryStreamReader):
         if description:
             self.display_footer(renderer_version=renderer_version)
             return description
+        if self.peek(80)[64:] == GUIDS["display_expression"]:
+            self.temporal_display_footer()
+            return description
         self.skip(204 if renderer_version == 3 else 224)
         if self.peek(16) == GUIDS["extension"]:
             self.record("extension")
@@ -792,6 +857,17 @@ class LayerStream(BinaryStreamReader):
         self.skip(54 if extended or renderer_version == 5 else 52)
         self.record("extension")
 
+    def temporal_display_footer(self):
+        # A time-enabled display stores three UTF-16 fields after the popup flags.
+        self.skip(64)
+        self.record("display_expression")
+        self.skip(2)
+        self.record("popup_properties", temporal=True)
+        self.skip(60)
+        if self.u32() != 8:
+            raise self.error("Unsupported temporal display extension", unsupported=True)
+        self.record("extension")
+
     def field_info(self, version):
         self.skip(2 if version == 1 else 4)
         alias = self.text()
@@ -800,16 +876,34 @@ class LayerStream(BinaryStreamReader):
         return alias, version
 
     def editor_state(self, version):
-        self.skip(52)
-        for _ in range(self.count(20)):
+        if (
+            self.peek(26)[10:] == GUIDS["editor_relationship_settings"]
+            and self.peek(70)[54:] == GUIDS["memory_relationship_class"]
+        ):
+            self.skip(10)
+            relationships = self.record("editor_relationship_settings")
+        else:
+            self.skip(52)
+            relationships = self.count(20)
+        for _ in range(relationships):
             self.record("memory_relationship_class")
         self.text()
         self.skip(20)
         extension_count = self.u32()
+        if self.peek(30)[6:] == bytes((68,)) + bytes(7) + GUIDS["server_extension"]:
+            self.skip(6)
+            self.layer_extension()
+            return self.opacity()
         if extension_count:
             self.skip(8)
             return None
         return self.opacity(allow_unset=True)
+
+    def editor_relationship_settings(self, version):
+        self.skip(2)
+        count = self.count(20)
+        self.skip(16)
+        return count
 
     def random_ramp(self, version):
         name = self.ramp_text()
@@ -836,16 +930,17 @@ class LayerStream(BinaryStreamReader):
         self.skip(76)
         return self.record("template")
 
-    def template(self, version):
+    def template(self, version, *, between_labels=False):
         if self.peek(4) == b"\x04\0\0\0":
             # Extended template with Maplex settings in a fixed editor block.
             self.skip(74)
             self.expect_guid("maplex_template")
             if self.u32() != self.next_id or self.u16() != 3:
                 raise self.error("Unsupported Maplex template header", unsupported=True)
-            self.skip(3090)
+            self.skip(3084 if between_labels else 3090)
             self.next_id += 4
-            self.record("editor_state")
+            if not between_labels:
+                self.record("editor_state")
             return 1.0
         self.skip(76)
         if self.peek(16) == GUIDS["popup_properties"]:
@@ -871,6 +966,9 @@ class LayerStream(BinaryStreamReader):
         return 1.0 if opacity is None else opacity
 
     def extended_feature_display(self):
+        if self.peek(16) == GUIDS["server_extension"]:
+            self.record("server_extension", embedded=True)
+            return self.opacity()
         if self.peek(16) == GUIDS["definition_queries"]:
             self.expect_guid("definition_queries")
         else:
@@ -926,8 +1024,13 @@ class LayerStream(BinaryStreamReader):
     def display_expression(self, version):
         return self.text()
 
-    def popup_properties(self, version):
-        self.skip(74)
+    def popup_properties(self, version, *, maplex=False, temporal=False):
+        if temporal:
+            self.skip(46)
+            for _ in range(3):
+                self.text()
+        else:
+            self.skip(60 if maplex else 74)
 
     def group_layer(self, version):
         name = self.text()
@@ -1019,9 +1122,12 @@ class LayerStream(BinaryStreamReader):
         self.record("shapefile_factory")
 
     def annotation(self, version):
-        return tuple(
-            self.record("label_engine", "extended_label") for _ in range(self.count(22))
-        )
+        classes = []
+        for index in range(self.count(22)):
+            if index and version == 2 and self.peek(16) == GUIDS["template"]:
+                self.record("template", between_labels=True)
+            classes.append(self.record("label_engine", "extended_label"))
+        return tuple(classes)
 
     def label_engine(self, version):
         expression = self.text()
@@ -1031,8 +1137,11 @@ class LayerStream(BinaryStreamReader):
         sql_query = self.text()
         color, font, size, bold = self.record("text_options")
         if version == 11:
-            self.record("maplex_settings", embedded=True)
-            self.record("maplex_placement")
+            if self.peek(16) == GUIDS["popup_properties"]:
+                self.record("popup_properties", maplex=True)
+            else:
+                self.record("maplex_settings", embedded=True)
+                self.record("maplex_placement")
             self.record("label_properties")
         else:
             if self.in_map and self.peek(16) == GUIDS["maplex_settings"]:
@@ -1093,7 +1202,7 @@ class LayerStream(BinaryStreamReader):
         self.record("coordinate_system", nullable=True)
 
     def font(self, version):
-        self.skip(2)
+        self.skip(3)
         weight = self.u16()
         self.skip(4)
         encoding = "ascii"
@@ -1111,6 +1220,8 @@ class LayerStream(BinaryStreamReader):
 
     def projected_crs(self, version):
         self.skip(36)
+        if version == 3 and self.peek(32)[16:] == GUIDS["geographic_crs"]:
+            self.skip(16)
         return self.record("coordinate_system", "geographic_crs", "unknown_crs")
 
     def coordinate_system(self, version):
@@ -1430,7 +1541,7 @@ def parse_layer_stream(
     """
     reader = LayerStream(data, objects=objects, start_id=start_id)
     layer, version = _read_layer_payload(reader)
-    return m.LayerDocument((layer,), "lyr", version)
+    return m.LayerDocument((layer,), "lyr", version, warnings=tuple(reader.warnings))
 
 
 def _read_layer_payload(reader: LayerStream):
@@ -1495,13 +1606,8 @@ class _StyleStream(LayerStream):
         finally:
             self.depth -= 1
 
-    def record_version(self, spec):
-        # StdFont stores a byte version followed by a two-byte character set.
-        return self.u8() if spec.name == "font" else super().record_version(spec)
-
     def font(self, version):
         self.font_italic = bool(int.from_bytes(self.peek(3)[2:], "little") & 2)
-        self.skip(1)
         return super().font(version)
 
     def text_options(self, version):

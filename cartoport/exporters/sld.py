@@ -87,6 +87,11 @@ class Style:
         self.element(graphic, "Size", 8)
 
     def graphic(self, parent, marker, opacity):
+        if isinstance(marker, m.VectorMarker):
+            raise unsupported(
+                "Composite vector marker export is available in QGIS styles",
+                marker.kind,
+            )
         graphic = self.element(parent, "Graphic")
         mark = self.element(graphic, "Mark")
         name = (
@@ -165,7 +170,7 @@ class Style:
             elif isinstance(part, m.Line):
                 tag = "PolygonSymbolizer" if symbol.type == "fill" else "LineSymbolizer"
                 self.stroke(self.element(rule, tag), part, opacity)
-            elif isinstance(part, (m.Marker, m.FontMarker)):
+            elif isinstance(part, (m.Marker, m.FontMarker, m.VectorMarker)):
                 self.graphic(self.element(rule, "PointSymbolizer"), part, opacity)
             elif isinstance(part, m.MarkerLine):
                 for marker in parts((part.marker,)):

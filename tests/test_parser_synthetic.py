@@ -1,5 +1,6 @@
 """Hand-built object streams and CIM documents."""
 
+import base64
 import json
 import struct
 import uuid
@@ -1951,3 +1952,267 @@ def test_geostyler_group_and_font_roundtrip():
         parse_geostyler(json.dumps(to_geostyler_layers(empty_tree)).encode()).layer
         == empty_tree
     )
+
+
+@pytest.mark.parametrize("version", ["1.2.0", "2.9.0", "3.6.0"])
+def test_cim_versions_and_recognized_metadata(version):
+    layer = {
+        "type": "CIMFeatureLayer",
+        "name": "Parcels",
+        "popupInfo": {
+            "type": "CIMPopupInfo",
+            "fieldDescriptions": [
+                {"type": "CIMPopupFieldDescription", "fieldName": "parcel"},
+            ],
+        },
+        "layer3DProperties": {"type": "CIM3DLayerProperties"},
+        "featureTable": {
+            "dataConnection": {
+                "type": "CIMFeatureDatasetDataConnection",
+                "workspaceFactory": "FileGDB",
+                "dataset": "parcels",
+            }
+        },
+    }
+    data = {
+        "type": "CIMLayerDocument",
+        "version": version,
+        "elevationSurfaces": [{"type": "CIMMapElevationSurface"}],
+        "layerDefinitions": [
+            layer,
+            {
+                "type": "CIMTiledServiceLayer",
+                "name": "Tile service",
+                "serviceConnection": {
+                    "type": "CIMAGSServiceConnection",
+                    "serverConnection": {"type": "CIMInternetServerConnection"},
+                },
+            },
+        ],
+    }
+    document = parse_lyrx(json.dumps(data).encode())
+    assert document.version == version
+    assert document.layers[0].datasource.dataset == "parcels"
+    assert document.layers[1].name == "Tile service"
+    assert "without a provider" in document.warnings[0]
+    data["version"] = "4.0.0"
+    with pytest.raises(
+        UnsupportedLyrFeatureError, match="Unsupported CIM document version"
+    ):
+        parse_lyrx(json.dumps(data).encode())
+
+
+def test_cim_vector_marker_mixed_graphics():
+    marker = {
+        "type": "CIMVectorMarker",
+        "size": 8,
+        "frame": {"xmin": -4, "ymin": -4, "xmax": 4, "ymax": 4},
+        "anchorPoint": {"x": 0.25, "y": 0.125},
+        "anchorPointUnits": "Relative",
+        "markerGraphics": [
+            {
+                "type": "CIMMarkerGraphic",
+                "symbol": LINE,
+                "geometry": {"paths": [[[-3, 0], [3, 0]]]},
+            },
+            {
+                "type": "CIMMarkerGraphic",
+                "symbol": {
+                    "type": "CIMPolygonSymbol",
+                    "symbolLayers": [{"type": "CIMSolidFill", "color": RED}],
+                },
+                "geometry": {
+                    "curveRings": [
+                        [[1, 0], {"a": [[1, 0], [0, 0], 0, 1]}],
+                        [[0, 0], {"b": [[2, 0], [0, 2], [2, 2]]}, [0, 0]],
+                    ]
+                },
+            },
+        ],
+    }
+    layer = {
+        "type": "CIMFeatureLayer",
+        "name": "Composite",
+        "renderer": {
+            "type": "CIMSimpleRenderer",
+            "symbol": {
+                "type": "CIMPointSymbol",
+                "symbolLayers": [marker],
+            },
+        },
+    }
+    document = parse_lyrx(cim(layer))
+    (symbol,) = document.layer.renderer.symbol.layers
+    assert isinstance(symbol, m.VectorMarker)
+    assert symbol.offset_pt == (-2, 1)
+    qml = ET.fromstring(to_qml(document))
+    mark = qml.find(".//layer[@class='SvgMarker']/Option/Option[@name='name']")
+    svg = ET.fromstring(base64.b64decode(mark.attrib["value"].removeprefix("base64:")))
+    polygon, line = list(svg)
+    assert polygon.attrib["fill"] == "#ff0000"
+    assert polygon.attrib["d"].count(" A ") == 2
+    assert "C 0 -2 2 -2 2 0" in polygon.attrib["d"]
+    assert line.attrib["d"] == "M -3 0 L 3 0"
+    assert line.attrib["stroke-width"] == "1.5"
+
+    for export in (to_geostyler, to_sld):
+        with pytest.raises(UnsupportedLyrFeatureError, match="Composite vector marker"):
+            export(document)
+
+    marker["markerGraphics"][0]["geometry"] = {"curvePaths": [[[0, 0], {"x": []}]]}
+    with pytest.raises(LyrFormatError, match="Unsupported marker curve segment"):
+        parse_lyrx(cim(layer))
+
+
+def test_binary_workspace_byte_array_variant():
+    raw = object_record(
+        "shapefile_factory",
+        0,
+        1,
+        struct.pack("<I", 2)
+        + binary_text("opaque")
+        + struct.pack("<HI", 0x2011, 5)
+        + b"\x00\xff\x13\x42\x00"
+        + binary_text("property")
+        + struct.pack("<Hi", 3, 42),
+    )
+    reader = LayerStream(raw)
+    reader.record("shapefile_factory")
+    assert reader.remaining == 0
+    reader = LayerStream(raw[:27])
+    with pytest.raises(LyrFormatError, match="exceeds|Truncated"):
+        reader.record("shapefile_factory")
+
+
+def test_binary_numbered_maplex_popup():
+    record = object_record("popup_properties", 83, 2, bytes(60))
+    reader = LayerStream(record, start_id=83)
+    reader.record("popup_properties", maplex=True)
+    assert reader.next_id == 84
+    assert reader.remaining == 0
+    with pytest.raises(LyrFormatError, match="Truncated"):
+        LayerStream(record[:-1], start_id=83).record("popup_properties", maplex=True)
+
+
+def test_binary_font_with_nonzero_charset():
+    body = struct.pack("<HBHIB", 2, 0, 400, 100000, 4) + b"Font"
+    record = GUIDS["font"] + struct.pack("<IB", 0, 1) + body
+    reader = LayerStream(record)
+    assert reader.record("font") == ("Font", False)
+    assert reader.remaining == 0
+
+
+def test_binary_extended_legend_label_prefix():
+    flags = struct.pack("<H3I", 0, 1, 0, 1)
+    null_fields = struct.pack("<HI", 2, 0) * 4
+    legend = (
+        bytes(16)
+        + flags
+        + null_fields
+        + binary_text("Trees")
+        + binary_text("")
+        + bytes(20)
+    )
+    reader = LayerStream(object_record("legend_class", 0, 2, legend))
+    assert reader.record("legend_class") == (None, "Trees", "")
+    assert reader.remaining == 0
+
+
+@pytest.mark.parametrize("feature_dataset, size", [(True, 4), (False, 2)])
+def test_binary_enterprise_workspace_factory(feature_dataset, size):
+    raw = GUIDS["enterprise_workspace_factory"] + struct.pack("<H", 2) + bytes(size)
+    reader = LayerStream(raw)
+    reader.workspace_properties(
+        "enterprise_workspace_factory", feature_dataset=feature_dataset
+    )
+    assert reader.remaining == 0
+
+
+def test_binary_temporal_display_footer():
+    raw = (
+        bytes(64)
+        + object_record("display_expression", 0, 1, binary_text("feature"))
+        + bytes(2)
+        + object_record(
+            "popup_properties",
+            1,
+            2,
+            bytes(46)
+            + binary_text("time_from")
+            + binary_text("time_to")
+            + binary_text("yyyy"),
+        )
+        + bytes(60)
+        + struct.pack("<I", 8)
+        + object_record("extension", 2, 1, bytes(26))
+    )
+    reader = LayerStream(raw)
+    reader.temporal_display_footer()
+    assert reader.remaining == 0 and reader.next_id == 3
+
+
+def test_binary_serialized_maplex_template_before_next_label():
+    body = struct.pack("<I", 4) + bytes(70)
+    body += object_record("maplex_template", 1, 3, bytes(3084))
+    reader = LayerStream(object_record("template", 0, 1, body))
+    assert reader.record("template", between_labels=True) == 1
+    assert reader.remaining == 0 and reader.next_id == 5
+
+
+def test_cim_hatch_and_polygon_marker_placements():
+    square = {
+        "type": "CIMVectorMarker",
+        "markerPlacement": {
+            "type": "CIMMarkerPlacementInsidePolygon",
+            "gridType": "Fixed",
+            "stepX": 12,
+            "stepY": 18,
+            "offsetX": 2,
+            "offsetY": 4,
+        },
+        "markerGraphics": [
+            {
+                "type": "CIMMarkerGraphic",
+                "geometry": {
+                    "rings": [[[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]]],
+                },
+                "symbol": {
+                    "type": "CIMPolygonSymbol",
+                    "symbolLayers": [
+                        {
+                            "type": "CIMSolidFill",
+                            "color": {"type": "CIMHSLColor", "values": [120, 100, 50]},
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    hatch = {
+        "type": "CIMHatchFill",
+        "rotation": 45,
+        "separation": 8,
+        "lineSymbol": LINE,
+    }
+    document = parse_lyrx(
+        cim(
+            {
+                "type": "CIMFeatureLayer",
+                "name": "Pattern",
+                "renderer": {
+                    "type": "CIMSimpleRenderer",
+                    "symbol": {
+                        "type": "CIMPolygonSymbol",
+                        "symbolLayers": [square, hatch],
+                    },
+                },
+            }
+        )
+    )
+    line_fill, marker_fill = document.layer.renderer.symbol.layers
+    assert (line_fill.angle, line_fill.separation_pt) == (45, 8)
+    assert marker_fill.marker.color.rgba == (0, 255, 0, 255)
+    assert marker_fill.separation_pt == (12, 18) and marker_fill.offset_pt == (2, 4)
+    qml = ET.fromstring(to_qml(document))
+    assert qml.find(".//layer[@class='LinePatternFill']") is not None
+    assert qml.find(".//layer[@class='PointPatternFill']") is not None

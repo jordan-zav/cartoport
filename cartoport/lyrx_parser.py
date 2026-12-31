@@ -1,17 +1,48 @@
 """ArcGIS Pro CIM JSON reader."""
 
+import colorsys
 import json
 import math
 import re
 from pathlib import Path
 
 from . import models as m
+from .cim_geometry import marker_path
 from .exceptions import LyrFormatError, UnsupportedLyrFeatureError
 
 # Recognized metadata types whose contents do not affect the supported styles.
 METADATA_TYPES = frozenset(
     [
         "TimeInstant",
+        "TimeExtent",
+        "CIM3DLayerProperties",
+        "CIMAGSServiceConnection",
+        "CIMBookmark",
+        "CIMCGAAttribute",
+        "CIMClippingPath",
+        "CIMDatumTransform",
+        "CIMDisplayFilter",
+        "CIMFeatureExtrusion",
+        "CIMFeatureTemplate",
+        "CIMGeometricEffectAddControlPoints",
+        "CIMIlluminationProperties",
+        "CIMInternetServerConnection",
+        "CIMLayerScaleVisibilityOptions",
+        "CIMMap",
+        "CIMMapDocument",
+        "CIMMapElevationSurface",
+        "CIMMaplexGeneralPlacementProperties",
+        "CIMMaplexKeyNumberGroup",
+        "CIMMapTimeDisplay",
+        "CIMPopupFieldDescription",
+        "CIMPopupInfo",
+        "CIMPopupLayout",
+        "CIMPrimitiveOverride",
+        "CIMSnappingProperties",
+        "CIMStringMap",
+        "CIMTableMediaInfo",
+        "CIMVectorTileDataConnection",
+        "CIMViewCamera",
         "CIMDefinitionFilter",
         "CIMSymbolLayerDrawing",
         "CIMSymbolLayerIdentifier",
@@ -65,6 +96,15 @@ SUPPORTED_TYPES = frozenset(
     [
         "CIMLayerDocument",
         "CIMFeatureLayer",
+        "CIMFeatureDatasetDataConnection",
+        "CIMTiledServiceLayer",
+        "CIMVectorTileLayer",
+        "CIMDictionaryRenderer",
+        "CIMProceduralSymbolLayer",
+        "CIMglTFMarker3D",
+        "CIMHatchFill",
+        "CIMMarkerPlacementInsidePolygon",
+        "CIMPolarContinuousColorRamp",
         "CIMRasterLayer",
         "CIMGroupLayer",
         "CIMStandardDataConnection",
@@ -93,6 +133,7 @@ SUPPORTED_TYPES = frozenset(
         "CIMMarkerGraphic",
         "CIMRGBColor",
         "CIMHSVColor",
+        "CIMHSLColor",
         "CIMCMYKColor",
         "CIMGrayColor",
         "CIMLABColor",
@@ -117,6 +158,7 @@ GEOMETRIES = {
 COLOR_MODELS = {
     "CIMRGBColor": ("RGB", 3),
     "CIMHSVColor": ("HSV", 3),
+    "CIMHSLColor": ("HSL", 3),
     "CIMCMYKColor": ("CMYK", 4),
     "CIMGrayColor": ("Gray", 1),
     "CIMLabColor": ("Lab", 3),
@@ -178,6 +220,10 @@ class CimReader:
         alpha = _number(values[-1]) / 100 if len(values) > count else 1
         if not all(map(math.isfinite, (*channels, alpha))) or not 0 <= alpha <= 1:
             raise self.error("Invalid CIM color component", kind)
+        if model == "HSL":
+            h, saturation, lightness = channels
+            rgb = colorsys.hls_to_rgb(h / 360, lightness / 100, saturation / 100)
+            return m.Color("RGB", tuple(value * 255 for value in rgb), alpha)
         return m.Color(model, channels, alpha)
 
     def optional_color(self, node):
@@ -239,7 +285,38 @@ class CimReader:
                         offset_pt=_number(placement.get("offset", 0)),
                         angle_to_line=bool(placement.get("angleToLine", True)),
                     )
+                elif (
+                    kind == "CIMPolygonSymbol"
+                    and placement.get("type") == "CIMMarkerPlacementInsidePolygon"
+                ):
+                    step = tuple(
+                        _number(placement.get(key, 10)) for key in ("stepX", "stepY")
+                    )
+                    if min(step) <= 0:
+                        raise self.error("Invalid marker fill spacing", layer_type)
+                    marker = m.MarkerFill(
+                        marker,
+                        style="random"
+                        if placement.get("gridType") == "Random"
+                        else "grid",
+                        offset_pt=tuple(
+                            _number(placement.get(key, 0))
+                            for key in ("offsetX", "offsetY")
+                        ),
+                        separation_pt=step,
+                    )
                 elements.append(marker)
+            elif layer_type in {"CIMProceduralSymbolLayer", "CIMglTFMarker3D"}:
+                self.warnings.append(f"{layer_type} omitted from the 2D symbol")
+            elif layer_type == "CIMHatchFill":
+                line = self.symbol(item["lineSymbol"])
+                elements.append(
+                    m.LineFill(
+                        m.MultiLayer(line.layers, "line"),
+                        angle=_number(item.get("rotation", 0)),
+                        separation_pt=_number(item["separation"]),
+                    )
+                )
             elif self.strict:
                 raise self.error(
                     "Unsupported symbol layer", layer_type, unsupported=True
@@ -252,11 +329,7 @@ class CimReader:
     def marker(self, node):
         graphics = node.get("markerGraphics", [])
         if len(graphics) != 1:
-            raise self.error(
-                "Unsupported vector marker graphics",
-                "CIMVectorMarker",
-                unsupported=True,
-            )
+            return self.vector_marker(node, graphics)
         graphic = graphics[0]
         geometry = graphic.get("geometry", {})
         rings = geometry.get("rings", [])
@@ -278,11 +351,7 @@ class CimReader:
             ):
                 shape = "circle"
         if shape is None:
-            raise self.error(
-                "Unsupported vector marker geometry",
-                "CIMVectorMarker",
-                unsupported=True,
-            )
+            return self.vector_marker(node, graphics)
         symbol = self.symbol(graphic["symbol"])
         fill = next(
             (item.color for item in symbol.layers if isinstance(item, m.Fill)), None
@@ -296,6 +365,48 @@ class CimReader:
             shape,
             _number(node.get("rotation", 0)),
             stroke,
+        )
+
+    def vector_marker(self, node, graphics):
+        elements = []
+        coordinates = []
+        for graphic in graphics:
+            path, closed, points = marker_path(graphic["geometry"])
+            elements.append(
+                m.MarkerGraphic(path, self.symbol(graphic["symbol"]), closed)
+            )
+            coordinates.extend(points)
+        if not coordinates:
+            raise self.error("Empty vector marker", "CIMVectorMarker")
+        xs, ys = zip(*coordinates)
+        left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
+        if (frame := node.get("frame")) and node.get("respectFrame", True):
+            left, top, right, bottom = (
+                _number(frame["xmin"]),
+                -_number(frame["ymax"]),
+                _number(frame["xmax"]),
+                -_number(frame["ymin"]),
+            )
+        width, height = right - left, bottom - top
+        span = max(width, height)
+        size = _number(node.get("size", 4))
+        if min(width, height) < 0 or not 0 < span < math.inf or size <= 0:
+            raise self.error("Invalid vector marker size or frame", "CIMVectorMarker")
+        # Use a square viewport so size is the longest frame dimension.
+        center_x, center_y = (left + right) / 2, (top + bottom) / 2
+        anchor = node.get("anchorPoint", {})
+        dx, dy = _number(anchor.get("x", 0)), -_number(anchor.get("y", 0))
+        if node.get("anchorPointUnits") != "Absolute":
+            dx, dy = dx * width, dy * height
+        offset = -dx * size / span, -dy * size / span
+        if not all(map(math.isfinite, (*offset, center_x, center_y))):
+            raise self.error("Invalid vector marker placement", "CIMVectorMarker")
+        return m.VectorMarker(
+            tuple(elements),
+            (center_x - span / 2, center_y - span / 2, span, span),
+            size,
+            _number(node.get("rotation", 0)),
+            offset,
         )
 
     def character_marker(self, node):
@@ -401,6 +512,11 @@ class CimReader:
             ):
                 raise self.error("Normalized class breaks", kind, unsupported=True)
             return m.ClassBreaksRenderer(node["field"], tuple(classes))
+        if kind == "CIMDictionaryRenderer":
+            self.warnings.append(
+                "Dictionary renderer requires its external style; no renderer imported"
+            )
+            return None
         return self.unknown_role(kind, "renderer")
 
     def unknown_role(self, kind, role):
@@ -411,7 +527,11 @@ class CimReader:
 
     def ramp(self, node):
         kind = node.get("type")
-        if kind in {"CIMAlgorithmicColorRamp", "CIMLinearContinuousColorRamp"}:
+        if kind in {
+            "CIMAlgorithmicColorRamp",
+            "CIMLinearContinuousColorRamp",
+            "CIMPolarContinuousColorRamp",
+        }:
             return m.AlgorithmicColorRamp(
                 (
                     m.ColorStop(0, self.color(node["fromColor"])),
@@ -645,6 +765,11 @@ class CimReader:
                     node.get("labelVisibility", node.get("showLabels", False))
                 ),
             )
+        if kind in {"CIMTiledServiceLayer", "CIMVectorTileLayer"}:
+            self.warnings.append(
+                f"{node['name']}: service layer retained without a provider"
+            )
+            return m.RasterLayer(**common)
         if kind == "CIMRasterLayer":
             renderer = (
                 self.colorizer(node["colorizer"]) if node.get("colorizer") else None
@@ -668,7 +793,7 @@ class CimReader:
             r"[0-9]+\.[0-9]+\.[0-9]+", self.version
         ):
             raise self.error("Invalid CIM document version", "version")
-        if not self.version.startswith("3."):
+        if self.version.split(".", 1)[0] not in {"1", "2", "3"}:
             message = f"Unsupported CIM document version {self.version}"
             if self.strict:
                 raise self.error(message, "version", unsupported=True)

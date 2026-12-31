@@ -113,9 +113,26 @@ class FontMarker(SymbolLayer):
 
 
 @dataclass(frozen=True)
+class MarkerGraphic:
+    path: str  # SVG path commands with the vertical axis pointing down.
+    symbol: Symbol
+    closed: bool
+
+
+@dataclass(frozen=True)
+class VectorMarker(SymbolLayer):
+    kind: ClassVar[str] = "vector_marker"
+    graphics: tuple[MarkerGraphic, ...]
+    frame: tuple[float, float, float, float]
+    size_pt: float = 4
+    angle: float = 0
+    offset_pt: tuple[float, float] = (0, 0)
+
+
+@dataclass(frozen=True)
 class MarkerLine(SymbolLayer):
     kind: ClassVar[str] = "marker_line"
-    marker: MultiLayer | Marker | FontMarker
+    marker: MultiLayer | Marker | FontMarker | VectorMarker
     interval_pt: float
     pattern_pt: tuple[float, ...] = ()
     decorations: tuple[Marker | LineDecoration, ...] = ()
@@ -136,7 +153,7 @@ class MultiLayer(SymbolLayer):
 
 @dataclass(frozen=True)
 class LineDecoration:
-    marker: Marker | FontMarker | MultiLayer
+    marker: Marker | FontMarker | MultiLayer | VectorMarker
     positions: tuple[float, ...] = ()
 
 
@@ -162,7 +179,7 @@ class LineFill(SymbolLayer):
 @dataclass(frozen=True)
 class MarkerFill(SymbolLayer):
     kind: ClassVar[str] = "marker_fill"
-    marker: Marker | FontMarker | MultiLayer
+    marker: Marker | FontMarker | MultiLayer | VectorMarker
     style: str = "grid"
     offset_pt: tuple[float, float] = (0, 0)
     separation_pt: tuple[float, float] = (0, 0)

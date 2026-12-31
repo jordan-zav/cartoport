@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from .exceptions import LyrError, LyrFormatError, UnsupportedLyrFeatureError
-from .lyrx_parser import _number
+from .lyrx_parser import CimReader, _number
 from .models import LayoutDocument, LayoutElement, LayoutPage
 
 _MM = {"inch": 25.4, "millimeter": 1, "centimeter": 10, "point": 25.4 / 72}
@@ -21,6 +21,7 @@ _ELEMENT_KINDS = {
     "CIMPictureElement": "picture",
     "CIMPictureGraphic": "picture",
     "CIMGraphicElement": "graphic",
+    "CIMLineGraphic": "line",
     "CIMGroupElement": "group",
 }
 _SHAPES = {
@@ -151,7 +152,7 @@ def _placement(node, graphic, page, factor, kind):
             owner[key]
             for owner, keys in (
                 (node, ("frame", "geometry", "bounds")),
-                (graphic, ("frame", "box", "polygon", "shape")),
+                (graphic, ("box", "polygon", "shape", "frame")),
             )
             for key in keys
             if key in owner
@@ -175,6 +176,28 @@ def _placement(node, graphic, page, factor, kind):
     if not all(map(math.isfinite, (x, top, w, h))):
         raise ValueError("element bounds must be finite")
     return x, top, w, h
+
+
+def _line_geometry(graphic, page, factor):
+    line = _object(graphic["line"], "line geometry")
+    paths = tuple(
+        tuple(
+            (
+                _numeric(point[0], "line x") * factor,
+                page.height_mm - _numeric(point[1], "line y") * factor,
+            )
+            for point in _array(path, "line path")
+        )
+        for path in _array(line["paths"], "line paths")
+    )
+    if not paths or any(len(set(path)) < 2 for path in paths):
+        raise ValueError("Each line path must have at least two distinct vertices")
+    xs, ys = zip(*(point for path in paths for point in path))
+    x, y = min(xs), min(ys)
+    bounds = x, y, max(xs) - x, max(ys) - y
+    if not all(map(math.isfinite, bounds)):
+        raise ValueError("line bounds must be finite")
+    return bounds, tuple(tuple((px - x, py - y) for px, py in path) for path in paths)
 
 
 def _map_properties(node, maps):
@@ -242,6 +265,11 @@ def _properties(node, graphic, kind, cim_type, maps):
             if path := graphic.get(key, node.get(key)):
                 return {"path": _string(path, "picture path")}
         return {"path": ""}
+    if kind == "line":
+        symbol = CimReader(True, None).symbol(graphic["symbol"])
+        if symbol.type != "line":
+            raise ValueError("Line graphics require a line symbol")
+        return {"symbol": symbol}
     if kind == "graphic":
         shape = graphic.get("type", "CIMRectangleGraphic")
         if shape not in _SHAPES:
@@ -316,7 +344,7 @@ class _LayoutReader:
         kind = _ELEMENT_KINDS[cim_type]
         if kind == "graphic" and graphic_type in _ELEMENT_KINDS:
             nested_kind = _ELEMENT_KINDS[graphic_type]
-            if nested_kind in {"text", "picture"}:
+            if nested_kind in {"text", "picture", "line"}:
                 kind = nested_kind
         page_index = node.get("pageIndex", inherited_page)
         if type(page_index) is not int or page_index not in pages:
@@ -332,10 +360,14 @@ class _LayoutReader:
             props["elements"] = self.elements(
                 node.get("elements", []), pages, page_index
             )
+        if kind == "line":
+            bounds, props["paths"] = _line_geometry(graphic, page, factor)
+        else:
+            bounds = _placement(node, graphic, page, factor, kind)
         return LayoutElement(
             kind,
             _string(node.get("name", cim_type), "element name"),
-            *_placement(node, graphic, page, factor, kind),
+            *bounds,
             visible,
             _numeric(node.get("rotation", 0), "element rotation"),
             props,

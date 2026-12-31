@@ -440,3 +440,111 @@ print(json.dumps({
             node.get("name"): sorted(set(node.get("tags").split(",")) - {""})
             for node in root.findall(path)
         }
+
+
+def test_aprx_json_and_xml_references():
+    xml = b"""<CIMFeatureLayer xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xmlns:c="http://www.esri.com/schemas/ArcGIS/2.9.0"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <Name>Parcel layer</Name><Visibility>false</Visibility>
+        <FeatureTable xsi:type="c:CIMFeatureTable">
+            <GeometryType>esriGeometryPolyline</GeometryType>
+            <DataConnection xsi:type="c:CIMFeatureDatasetDataConnection">
+                <Dataset>parcels</Dataset>
+                <WorkspaceFactory>FileGDB</WorkspaceFactory>
+                <WorkspaceConnectionString>DATABASE=survey.gdb</WorkspaceConnectionString>
+            </DataConnection>
+        </FeatureTable>
+        <Renderer xsi:type="c:CIMSimpleRenderer">
+            <Symbol xsi:type="c:CIMSymbolReference">
+                <Symbol xsi:type="c:CIMLineSymbol">
+                    <SymbolLayers>
+                        <Item xsi:type="c:CIMSolidStroke">
+                            <Width>3</Width>
+                            <Color xsi:type="c:CIMRGBColor">
+                                <Values><double>8</double><double>16</double>
+                                    <double>24</double><double>50</double></Values>
+                            </Color>
+                        </Item>
+                    </SymbolLayers>
+                </Symbol>
+            </Symbol>
+        </Renderer>
+    </CIMFeatureLayer>"""
+    data = _zip(
+        [
+            (
+                "map/map.xml",
+                b"""<CIMMap xmlns="http://www.esri.com/schemas/ArcGIS/2.9.0">
+            <Name>Map</Name><Layers><String>CIMPATH=map/group.json</String></Layers>
+        </CIMMap>""",
+            ),
+            (
+                "map/group.json",
+                _map_bytes(
+                    {
+                        "type": "CIMGroupLayer",
+                        "name": "Group",
+                        "layers": ["CIMPATH=map/parcel.xml", "CIMPATH=map/road.xml"],
+                    }
+                ),
+            ),
+            ("map/parcel.xml", xml),
+            ("map/road.xml", b'{"type":"CIMFeatureLayer","name":"Road"}'),
+            (
+                "map/unreferenced.json",
+                b'{"type":"UnsupportedLayer","name":"Unreferenced"}',
+            ),
+        ]
+    )
+    document = parse_aprx(data)
+    assert document.version == "2.9.0"
+    parcel, road = document.layers[0].layers[0].layers
+    assert (parcel.name, road.name) == ("Parcel layer", "Road")
+    assert parcel.uri == "CIMPATH=map/parcel.xml"
+    assert parcel.visibility is False
+    assert (parcel.datasource.workspace, parcel.datasource.dataset) == (
+        "survey.gdb",
+        "parcels",
+    )
+    (stroke,) = parcel.renderer.symbol.layers
+    assert stroke.width_pt == 3
+    assert stroke.color.rgba == (8, 16, 24, 128)
+
+
+@pytest.mark.parametrize(
+    "uri, group, message",
+    [
+        ("CIMPATH=../outside.json", None, "Unsafe CIMPATH"),
+        ("CIMPATH=missing.json", None, "Unresolved layer URI"),
+        (
+            "CIMPATH=group.json",
+            {
+                "type": "CIMGroupLayer",
+                "name": "Cycle",
+                "layers": ["CIMPATH=group.json"],
+            },
+            "Cycle",
+        ),
+    ],
+)
+def test_aprx_rejects_bad_references(uri, group, message):
+    data = [("map.json", _map_bytes({"type": "CIMMap", "layers": [uri]}))]
+    if group:
+        data.append(("group.json", _map_bytes(group)))
+    with pytest.raises(LyrFormatError, match=message):
+        parse_aprx(_zip(data))
+
+
+def test_aprx_rejects_xml_entities():
+    data = _zip(
+        [
+            (
+                "map.xml",
+                b"""<!DOCTYPE CIMMap [<!ENTITY name "text">]>
+        <CIMMap><Name>&name;</Name></CIMMap>""",
+            ),
+        ]
+    )
+    with pytest.raises(UnsupportedLyrFeatureError, match="No readable CIM map"):
+        parse_aprx(data)

@@ -3,11 +3,13 @@
 import math
 import re
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
 from ..exceptions import LyrFormatError, UnsupportedLyrFeatureError
 from ..models import LayoutDocument
 from .common import xml
+from .qml import _symbol
 
 # QgsLayoutItemRegistry type IDs, verified with QGIS saveAsTemplate().
 _TYPES = {
@@ -19,6 +21,7 @@ _TYPES = {
     "text": 65641,
     "legend": 65642,
     "graphic": 65643,
+    "line": 65645,
     "scale_bar": 65646,
 }
 _SHAPES = {"ellipse": "0", "rectangle": "1", "triangle": "2"}
@@ -250,6 +253,12 @@ def _write_content(item, element, map_uid):
         )
     elif kind in {"picture", "north_arrow"}:
         _write_picture(item, props, kind, map_uid)
+    elif kind == "line":
+        item.set("version", "2")
+        _symbol(item, props["symbol"], "")
+        nodes = ET.SubElement(item, "nodes")
+        for x, y in props["paths"][0]:
+            ET.SubElement(nodes, "node", x=_num(x), y=_num(y))
     elif kind == "graphic":
         item.set("shapeType", _SHAPES[props.get("shape", "rectangle")])
         item.set("cornerRadiusMeasure", "0,mm")
@@ -259,7 +268,12 @@ def _write_content(item, element, map_uid):
 def _walk(elements, parent=""):
     for index, element in enumerate(elements):
         key = f"{parent}/{index}"
-        yield key, parent, element
+        if element.kind == "line" and len(element.properties["paths"]) > 1:
+            for part, path in enumerate(element.properties["paths"]):
+                props = {**element.properties, "paths": (path,)}
+                yield f"{key}/part{part}", parent, replace(element, properties=props)
+        else:
+            yield key, parent, element
         if element.kind == "group":
             yield from _walk(element.properties.get("elements", ()), key)
 

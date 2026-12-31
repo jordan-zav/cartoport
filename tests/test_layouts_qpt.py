@@ -412,3 +412,49 @@ def test_qgis_loads_template(pagx, tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Template loaded and verified" in result.stdout
+
+
+def test_line_graphic_uses_native_polylines(pagx):
+    pagx["layoutDefinition"]["elements"] = [
+        {
+            "type": "CIMGraphicElement",
+            "name": "Line",
+            "graphic": {
+                "type": "CIMLineGraphic",
+                "line": {"paths": [[[1, 2, None], [3, 4, None]], [[4, 5], [7, 5]]]},
+                "symbol": {
+                    "symbol": {
+                        "type": "CIMLineSymbol",
+                        "symbolLayers": [
+                            {
+                                "type": "CIMSolidStroke",
+                                "width": 2,
+                                "color": {
+                                    "type": "CIMRGBColor",
+                                    "values": [5, 10, 20, 50],
+                                },
+                            }
+                        ],
+                    }
+                },
+            },
+        }
+    ]
+    document = parse_pagx(_bytes(pagx))
+    (line,) = document.elements
+    assert line.kind == "line"
+    assert line.x_mm == pytest.approx(25.4)
+    assert line.y_mm == pytest.approx(document.pages[0].height_mm - 127)
+    assert line.properties["paths"][0][0] == pytest.approx((0, 76.2))
+    items = ET.fromstring(to_qpt(document)).findall("LayoutItem")
+    assert [item.get("type") for item in items] == ["65645", "65645"]
+    assert [len(item.findall("nodes/node")) for item in items] == [2, 2]
+    options = items[0].find("symbol/layer/Option")
+    assert (
+        options.find("Option[@name='line_color']")
+        .get("value")
+        .startswith("5,10,20,128,")
+    )
+    assert float(
+        options.find("Option[@name='line_width']").get("value")
+    ) == pytest.approx(2 * 25.4 / 72)

@@ -18,6 +18,7 @@ from .common import (
     where_filter,
     xml,
 )
+from .vector_marker import svg_base64
 
 PT_TO_MM = 25.4 / 72
 TRANSPARENT = m.Color("RGB", (0, 0, 0), 0)
@@ -169,6 +170,18 @@ def _symbol(parent, symbol, name, rotation_expression="", rotation_type="Arithme
                 marker_line, m.Symbol("marker", (layer.marker,)), f"@{name}@{index}"
             )
             _decorations(node, layer.decorations, name, index)
+        elif isinstance(layer, m.VectorMarker):
+            mark = _symbol_layer(
+                node,
+                "SvgMarker",
+                name="base64:" + svg_base64(layer),
+                size=layer.size_pt * PT_TO_MM,
+                size_unit="MM",
+                angle=layer.angle,
+                offset=",".join(str(value * PT_TO_MM) for value in layer.offset_pt),
+                offset_unit="MM",
+            )
+            _rotation(mark, rotation_expression, rotation_type)
         elif isinstance(layer, (m.Marker, m.FontMarker)):
             props = (
                 {

@@ -54,6 +54,8 @@ _ROWS = (
     ("75BCE6E2-8AF5-478E-8892-FA45CA50AF4D", "raster_dataset", (2, 4), 4),
     ("5A350011-E371-11D1-AA82-00C04FA33A15", "workspace", (1,)),
     ("71FE75F0-EA0C-4406-873E-B7D53748AE7E", "filegdb_factory", (1,)),
+    ("AD754A65-13B4-11D3-B89D-00600802E603", "editor_relationship_settings", (1,)),
+    ("D9B4FA40-D6D9-11D1-AA81-00C04FA33A15", "enterprise_workspace_factory", (2,)),
     ("588E5A11-D09B-11D1-AA7C-00C04FA33A15", "shapefile_factory", (1,)),
     ("4C91D963-3390-11D2-8D25-0000F8780535", "raster_factory", (0,), 4),
     ("A06ADB96-D95C-11D1-AA81-00C04FA33A15", "property_set", (0,), 4),

@@ -45,6 +45,10 @@ def _outline(line, opacity, prefix):
 
 
 def _mark(marker, opacity):
+    if isinstance(marker, m.VectorMarker):
+        raise unsupported(
+            "Composite vector marker export is available in QGIS styles", marker.kind
+        )
     result = {
         "kind": "Mark",
         "wellKnownName": font_mark_name(marker)
@@ -150,7 +154,7 @@ def _symbolizers(symbol, opacity):
                 if part.offset_pt:
                     result["perpendicularOffset"] = part.offset_pt * PT_TO_PX
                 yield result
-        elif isinstance(part, (m.Marker, m.FontMarker)):
+        elif isinstance(part, (m.Marker, m.FontMarker, m.VectorMarker)):
             yield _mark(part, opacity)
         elif isinstance(part, m.MarkerLine):
             for marker in parts((part.marker,)):

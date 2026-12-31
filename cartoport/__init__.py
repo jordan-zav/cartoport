@@ -39,6 +39,7 @@ from .models import (
     LineFill,
     Marker,
     MarkerFill,
+    MarkerGraphic,
     MarkerLine,
     MultiLayer,
     MultiPartColorRamp,
@@ -57,6 +58,7 @@ from .models import (
     SymbolLayer,
     UniqueValueClass,
     UniqueValueRenderer,
+    VectorMarker,
 )
 from .mxd_parser import parse_mxd
 from .package_parser import parse_package
@@ -94,6 +96,7 @@ __all__ = [
     "LyrFormatError",
     "Marker",
     "MarkerFill",
+    "MarkerGraphic",
     "MarkerLine",
     "MultiLayer",
     "MultiPartColorRamp",
@@ -113,6 +116,7 @@ __all__ = [
     "UniqueValueClass",
     "UniqueValueRenderer",
     "UnsupportedLyrFeatureError",
+    "VectorMarker",
     "models",
     "parse_aprx",
     "parse_geostyler",

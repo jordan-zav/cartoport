@@ -1,16 +1,16 @@
 # cartoport
 
-Convert ArcGIS Desktop .lyr, ArcMap .mxd and .mxt, ArcGIS Pro .lyrx, .mapx supported .aprx projects, ArcGIS packages, GeoStyler Style JSON, and OGC SLD through a shared Python model. Use the Python API or CLI to export ArcGIS Pro .stylx libraries to QGIS styles.xml. The package supports Python 3.10 and later, has zero runtime dependencies, and is licensed under MIT.
+Convert ArcGIS Desktop `.lyr`, ArcMap `.mxd` and `.mxt`, ArcGIS Pro `.lyrx`, `.mapx` and `.aprx` (CIM JSON and XML), ArcGIS packages (`.lpk`, `.mpk`, `.lpkx`, `.mpkx`, `.ppkx`), `.style` / `.stylx` symbol libraries, `.pagx` print layouts, GeoStyler Style JSON, and OGC SLD through a shared Python model. The package supports Python 3.10 and later, has zero runtime dependencies, and is licensed under MIT. A companion pure-Rust clean-room crate lives in `rust/cartoport-lyr/`.
 
-| Input | QGIS QML | GeoStyler JSON | SLD 1.0.0 / 1.1.0 | Model JSON | QGIS project |
+| Input | QGIS QML | GeoStyler JSON | SLD 1.0.0 / 1.1.0 | Model JSON | QGIS QGS / QGZ |
 | --- | --- | --- | --- | --- | --- |
-| ArcGIS Desktop .lyr | ✓ | ✓ | ✓ | ✓ |
-| ArcMap .mxd / .mxt | ✓ | ✓ | ✓ | ✓ |
-| ArcGIS Pro .lyrx | ✓ | ✓ | ✓ | ✓ |
-| ArcGIS Pro .mapx / .aprx with embedded CIM map JSON | ✓ | ✓ | ✓ | ✓ |
-| ArcGIS packages .lpk / .mpk / .lpkx / .mpkx / .ppkx | ? | ? | ? | ? | ? |
-| GeoStyler Style JSON | ✓ | ✓ | ✓ | ✓ |
-| OGC SLD 1.0.0 / SE 1.1.0 | ✓ | ✓ | ✓ | ✓ |
+| ArcGIS Desktop .lyr | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ArcMap .mxd / .mxt | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ArcGIS Pro .lyrx | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ArcGIS Pro .mapx / .aprx | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ArcGIS packages .lpk / .mpk / .lpkx / .mpkx / .ppkx | ✓ | ✓ | ✓ | ✓ | ✓ |
+| GeoStyler Style JSON | ✓ | ✓ | ✓ | ✓ | ✓ |
+| OGC SLD 1.0.0 / SE 1.1.0 | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ArcGIS Pro .pagx print layouts can be exported to QGIS .qpt templates or model JSON.
 
@@ -119,5 +119,18 @@ Build the ZIP with `python scripts/build_qgis_plugin.py`. In QGIS 3.28 or later 
 | `cartoport:convert_style` | Convert a style file to any output in the matrix. Grouped QML exports have an index and a directory of individual styles. |
 | `cartoport:apply_style_to_layer` | Apply a style to a loaded vector or raster layer. Choose a child layer by path or unique name for grouped reader inputs. QGIS loads native QML and SLD styles directly. |
 | `cartoport:batch_convert_styles` | Convert a directory of styles, optionally including subdirectories, and write `batch_summary.json`. |
+
+## Rust crate (`rust/cartoport-lyr`)
+
+A standalone, zero-dependency, pure-Rust clean-room `.lyr` reader lives in [`rust/cartoport-lyr`](rust/cartoport-lyr/Cargo.toml) (`MIT`, `no_std`-friendly / `wasm32`-ready core with `std`), documented alongside the integration proposal in [`docs/RUSTGIS_RFC.md`](docs/RUSTGIS_RFC.md).
+
+## Open-source ecosystem & interoperability
+
+CartoPort is built to interoperate with and complement the open-source geospatial cartography stack:
+
+- **[GeoCat/bridge-style](https://github.com/GeoCat/bridge-style)** (MIT) — mature Python style converter centered on QGIS ↔ GeoStyler ↔ SLD/MapLibre/Mapfile and `.lyrx` → GeoStyler/SLD. CartoPort complements it with standalone `.lyr`, `.mxd`/`.mxt`, `.mapx`/`.aprx`, `.lpk`/`.mpk`/`.lpkx`/`.mpkx`/`.ppkx`, `.style`/`.stylx`, `.pagx`, and bidirectional GeoStyler/SLD → QGIS QML without requiring an active QGIS runtime.
+- **[GeoStyler](https://geostyler.org/)** (BSD-2-Clause) — open JSON cartographic interchange schema supported as both input and output.
+- **[GDAL / OpenFileGDB](https://gdal.org/)** (MIT) — handles vector/raster data formats (including File Geodatabase `.gdb`), while CartoPort focuses on the cartographic styling, project, package, and layout layer.
+- **[opengeos/RustGIS](https://github.com/opengeos/RustGIS)** (Apache-2.0) — target ecosystem for the standalone `cartoport-lyr` Rust crate.
 
 See the [contribution guide](CONTRIBUTING.md) for tests and release checks.

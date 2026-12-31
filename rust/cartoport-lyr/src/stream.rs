@@ -77,8 +77,11 @@ pub(crate) fn decode_utf16(bytes: &[u8]) -> Option<String> {
     }
     char::decode_utf16(
         bytes
-            .chunks_exact(2)
-            .map(|v| u16::from_le_bytes([v[0], v[1]])),
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes),
     )
     .collect::<Result<String, _>>()
     .ok()

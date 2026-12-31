@@ -132,6 +132,13 @@ def _publish(staged, root):
         rollback.pop_all()
 
 
+def _version_rank(path: PurePosixPath) -> int:
+    head = path.parts[0].lower() if len(path.parts) > 1 else ""
+    if head.startswith("v") and head[1:].isdigit():
+        return -int(head[1:])
+    return 0
+
+
 def _open_package(source, strict, extract_dir, entries, copy_member):
     paths = _members(entries)
     documents = [
@@ -151,6 +158,7 @@ def _open_package(source, strict, extract_dir, entries, copy_member):
             _DOCUMENTS.index(path.suffix.lower()),
             path.stem.casefold() != source.stem.casefold(),
             len(path.parts),
+            _version_rank(path),
             path.as_posix().casefold(),
         ),
     )

@@ -541,3 +541,20 @@ def test_development_projects_read_in_qgis(tmp_path, suffix):
     _verify_in_qgis(
         tmp_path, [replace(document, layers=tuple(map(with_fixture, document.layers)))]
     )
+
+
+def test_package_prefers_highest_version_folder(tmp_path):
+    legacy = cim(_cim_layer("old/vectors", "legacy", "Shapefile"))
+    modern_layer = _cim_layer("old/vectors", "modern", "Shapefile")
+    modern_layer["name"] = "Modern"
+    modern = cim(modern_layer)
+    package = tmp_path / "versioned.lpkx"
+    _zip(
+        package,
+        [
+            ("v10/roads.lyrx", legacy),
+            ("v101/roads.lyrx", modern),
+        ],
+    )
+    doc = parse_package(package)
+    assert [layer.name for layer in doc.layers] == ["Modern"]

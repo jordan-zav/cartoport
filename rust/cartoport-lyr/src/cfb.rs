@@ -51,7 +51,7 @@ fn u32_at(data: &[u8], offset: usize) -> u32 {
 }
 
 fn words(data: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    data.chunks_exact(4).map(|chunk| u32_at(chunk, 0))
+    data.as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes)
 }
 
 fn chain(
@@ -168,7 +168,7 @@ impl<'a> CompoundFile<'a> {
         )?;
         let mut entries = Vec::new();
         for id in directory {
-            for raw in file.sector(id)?.chunks_exact(128) {
+            for raw in file.sector(id)?.as_chunks::<128>().0 {
                 entries.push(Self::entry(raw, major, entries.len() * 128)?);
             }
         }
